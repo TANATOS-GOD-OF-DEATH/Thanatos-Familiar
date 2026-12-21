@@ -1,0 +1,19 @@
+[package]
+name = "thanatos-familiar"
+version = "0.1.2"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+libc = "0.2"
+dbus = "0.9"
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"
