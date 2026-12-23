@@ -1,0 +1,2 @@
+# Exclude the Rust standard library copyright document from language statistics.
+/licenses/rust/COPYRIGHT-library.html linguist-documentation=true

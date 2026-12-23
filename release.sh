@@ -27,7 +27,7 @@ files = {
 }
 for path in [
     "install.sh", "uninstall.sh", "package.sh", "LICENSE", "Cargo.lock",
-    "README.md", "README.ru.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md",
+    "README.md", "README.en.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md",
     "THIRD_PARTY_NOTICES.md", "assets/DejaVu-LICENSE",
     "ARCHITECTURE.md", "MODULES.md", "ANIMATIONS.md", "COMPATIBILITY.md",
     "images/main-menu.webp", "images/compact-menu.webp",

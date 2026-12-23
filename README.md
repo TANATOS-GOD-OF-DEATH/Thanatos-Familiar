@@ -1,60 +1,60 @@
-# Thanatos Familiar — Oleg, Death's Intern
+# Thanatos Familiar — Олег, стажёр Смерти
 
-[Русская версия](README.ru.md) · [Changelog](CHANGELOG.md)
+[English version](README.en.md) · [История версий](CHANGELOG.md)
 
-Thanatos Familiar is a lightweight native Linux desktop companion written in Rust. Oleg is a small, levitating pixel-art reaper with an adjustable sense of humor.
+Thanatos Familiar — лёгкий нативный компаньон для рабочего стола Linux, написанный на Rust. Олег — маленький левитирующий пиксельный жнец с настраиваемым чувством юмора.
 
-> **Version:** v0.1.4. See [CHANGELOG.md](CHANGELOG.md) for the history of earlier milestones.
+> **Версия:** v0.1.4. История предыдущих этапов описана в [CHANGELOG.md](CHANGELOG.md).
 
-## Screenshots and animation
+## Скриншоты и анимация
 
-| Main menu | Compact menu |
+| Главное меню | Компактное меню |
 | --- | --- |
-| ![Oleg's main menu](images/main-menu.webp) | ![Oleg's compact menu](images/compact-menu.webp) |
+| ![Главное меню Олега](images/main-menu.webp) | ![Компактное меню Олега](images/compact-menu.webp) |
 
-![Oleg's main menu with a contextual hover reply](images/main-menu-hover.webp)
+![Главное меню Олега с контекстной репликой](images/main-menu-hover.webp)
 
-Oleg's animated sprite:
+Анимация Олега:
 
-![Oleg animation preview](images/oleg-animation.gif)
+![Предпросмотр анимации Олега](images/oleg-animation.gif)
 
-| Music panel with artwork | Music panel without artwork |
+| Музыкальная панель с обложкой | Музыкальная панель без обложки |
 | --- | --- |
-| ![Music panel with cover](Oleg-album-art-previews/music-cover.png) | ![Music panel without cover](Oleg-album-art-previews/music-no-cover.png) |
+| ![Музыкальная панель с обложкой](Oleg-album-art-previews/music-cover.png) | ![Музыкальная панель без обложки](Oleg-album-art-previews/music-no-cover.png) |
 
-## Features
+## Возможности
 
-- Transparent animated desktop character with pixel-perfect integer scaling, mouse dragging, wheel resizing, gestures, sleep and autonomous levitation.
-- RAM and swap warnings, a countdown timer, event sounds and an on-demand system status panel.
-- Optional passive system notifications and an in-memory inbox with New and Archive tabs, unread indicator, search, application filters and record removal.
-- MPRIS playback controls and per-player volume controls where supported; music-triggered dancing and optional PipeWire rhythm analysis.
-- Compact mode, manual hiding and optional automatic fullscreen behavior scoped to Oleg's monitor or all monitors.
-- Nine settings categories, customizable Russian phrases, saved placement and optional XDG autostart.
-- In the v0.1.4 update: album artwork in the existing music panel and more consistent panel dismissal when Wayland reports a relevant focus change.
+- Прозрачный анимированный персонаж с целочисленным пиксельным масштабированием, перетаскиванием мышью, изменением размера колёсиком, жестами, сном и самостоятельной левитацией.
+- Предупреждения об использовании RAM и swap, таймер обратного отсчёта, звуки событий и открываемая по запросу панель состояния ПК.
+- Необязательный пассивный приём системных уведомлений и хранящаяся в памяти канцелярия со вкладками «Новые» и «Архив», индикатором непрочитанного, поиском, фильтрами приложений и удалением записей.
+- Управление воспроизведением через MPRIS и громкостью отдельного плеера, если он поддерживает эти функции; танцы под музыку и необязательный анализ ритма через PipeWire.
+- Компактный режим, ручное скрытие и необязательное автоматическое поведение при полноэкранном окне на мониторе Олега или на всех мониторах.
+- Девять категорий настроек, настраиваемые русские реплики, сохранение положения и необязательный автозапуск через XDG.
+- В обновлении v0.1.4: обложки альбомов в существующей музыкальной панели и более единообразное закрытие панелей при соответствующих изменениях фокуса в Wayland.
 
-## System requirements and tested environment
+## Системные требования и проверенное окружение
 
-The application currently targets Linux x86-64 on Wayland. The primary development and real-desktop test environment is FurrOS with the COSMIC desktop. Two-monitor placement and interaction have also been exercised in controlled Wayland tests.
+Приложение рассчитано на Linux x86-64 с Wayland. Основное окружение разработки и испытаний на реальном рабочем столе — FurrOS с COSMIC. Размещение и взаимодействие на двух мониторах также проверялись в контролируемых тестах Wayland.
 
-The current graphics backend uses Wayland facilities including `wl_compositor`, `wl_shm`, `wl_seat`, `wl_subcompositor`, `wp_viewporter`, `xdg-output`, `wlr-layer-shell` and `xdg-shell`. The desktop character requires Layer Shell. Per-monitor fullscreen detection depends on the COSMIC Toplevel Info protocol and output identification.
+Текущий графический backend использует протоколы Wayland, включая `wl_compositor`, `wl_shm`, `wl_seat`, `wl_subcompositor`, `wp_viewporter`, `xdg-output`, `wlr-layer-shell` и `xdg-shell`. Для настольного персонажа необходим Layer Shell. Обнаружение полноэкранных окон по мониторам зависит от протокола COSMIC Toplevel Info.
 
-Runtime integrations use system D-Bus, PipeWire and xkbcommon libraries. NVIDIA NVML support is optional. The v0.1.4 artwork bridge uses optional system libraries for HTTP(S) retrieval and PNG, JPEG and WebP decoding.
+Системные интеграции используют библиотеки D-Bus, PipeWire и xkbcommon. Поддержка NVIDIA NVML необязательна. В v0.1.4 мост для обложек использует необязательные системные библиотеки для HTTP(S)-загрузки и декодирования PNG, JPEG и WebP.
 
-Other desktop environments and Wayland compositors have not been verified. X11 is not supported by the current Wayland-based display backend. See [COMPATIBILITY.md](COMPATIBILITY.md) before trying a different environment.
+Другие графические окружения и композиторы Wayland пока не проверены. X11 не поддерживается текущим графическим backend, основанным на Wayland. Перед запуском в другом окружении см. [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## Installation, update and removal
+## Установка, обновление и удаление
 
-Download and extract the Linux x86-64 release archive. From the extracted directory, run the installer as a regular user:
+Скачайте и распакуйте релизный архив для Linux x86-64. Из распакованного каталога запустите установщик от обычного пользователя:
 
 ```bash
 ./install.sh
 ```
 
-The installer updates an existing installation, checks required runtime libraries and preserves existing settings and customized phrase files. The executable is installed under `~/.local/bin`; the desktop entry and icons are installed in the user's XDG data directory. Start Thanatos Familiar from the desktop application menu.
+Установщик обновляет существующую версию, проверяет необходимые динамические библиотеки и сохраняет имеющиеся настройки и пользовательские файлы реплик. Исполняемый файл устанавливается в `~/.local/bin`, ярлык и иконки — в пользовательский каталог данных XDG. Запустите Thanatos Familiar из меню приложений рабочего стола.
 
-An already-running instance continues using the binary with which it was started. Exit Oleg and launch it again to use an updated binary.
+Уже работающий экземпляр продолжает использовать бинарный файл, с которым был запущен. Чтобы применить обновление, закройте Олега и запустите его снова.
 
-To build from source, the project requires Rust 1.89 or later, Cargo, a C compiler, `ar`, `pkg-config` and development headers for PipeWire, D-Bus and xkbcommon. The v0.1.4 artwork bridge additionally requires development headers for libcurl, libpng, libturbojpeg and libwebp. With the required dependencies and Cargo cache available:
+Для сборки из исходников необходимы Rust 1.89 или новее, Cargo, C-компилятор, `ar`, `pkg-config` и заголовочные файлы PipeWire, D-Bus и xkbcommon. Для моста обложек в v0.1.4 дополнительно нужны заголовочные файлы libcurl, libpng, libturbojpeg и libwebp. При наличии зависимостей и заполненного кеша Cargo:
 
 ```bash
 cargo fetch --locked
@@ -62,15 +62,15 @@ cargo build --release --locked --offline
 ./install.sh
 ```
 
-To uninstall, exit Oleg and run `./uninstall.sh` from the extracted release archive or source directory. Normal removal keeps settings and customized phrases. The `--purge` option requests removal of supported user data and requires confirmation.
+Для удаления закройте Олега и запустите `./uninstall.sh` из распакованного релизного архива или каталога исходников. Обычное удаление сохраняет настройки и пользовательские реплики. Параметр `--purge` запрашивает удаление поддерживаемых пользовательских данных и требует подтверждения.
 
-To create the release archive and SHA-256 checksum, run `./release.sh` (Python 3 required).
+Для создания релизного архива и контрольной суммы SHA-256 выполните `./release.sh` (нужен Python 3).
 
-## Usage and command-line controls
+## Использование и команды
 
-Right-click Oleg to open the context menu. It provides access to the inbox, music, system status, timer, settings and visibility controls. Left-clicking the compact portrait expands Oleg. Dragging the character changes its home position.
+Нажмите ПКМ по Олегу, чтобы открыть контекстное меню. Через него доступны канцелярия, музыка, состояние ПК, таймер, настройки и управление видимостью. ЛКМ по компактному портрету разворачивает Олега. Перетаскивание персонажа меняет его домашнее положение.
 
-The installed executable supports these commands:
+Установленный исполняемый файл поддерживает следующие команды:
 
 ```bash
 ~/.local/bin/thanatos-familiar
@@ -81,46 +81,46 @@ The installed executable supports these commands:
 ~/.local/bin/thanatos-familiar --auto-off
 ```
 
-`--recall` moves Oleg toward the center of an available monitor. `--game-on` requests manual hiding; `--game-off` releases manual hiding. `--auto-on` enables automatic fullscreen behavior; `--auto-off` disables it. The exact automatic behavior and monitor scope can also be configured in the settings. A repeated launch communicates with the existing instance rather than starting a second one.
+`--recall` перемещает Олега ближе к центру доступного монитора. `--game-on` запрашивает ручное скрытие; `--game-off` отменяет ручное скрытие. `--auto-on` включает автоматическое поведение при полноэкранных окнах; `--auto-off` отключает автоматические изменения. Точное поведение и область действия по мониторам также настраиваются в приложении. Повторный запуск связывается с уже работающим экземпляром, а не запускает второй.
 
-## Settings, user data and privacy
+## Настройки, пользовательские данные и конфиденциальность
 
-The settings window covers appearance, behavior, character, memory monitoring, notifications, sounds, music, game mode and application settings. Changes are applied immediately and stored locally using XDG directories. Notification reception and autostart are disabled by default.
+Окно настроек включает внешность, поведение, характер, мониторинг памяти, уведомления, звуки, музыку, игровой режим и параметры приложения. Изменения применяются сразу и сохраняются локально с использованием каталогов XDG. Приём уведомлений и автозапуск по умолчанию отключены.
 
-Customizable UTF-8 phrase files are stored under the application's XDG data directory in `characters/oleg`. The format is `event=phrase`; event keys may repeat. The Character settings provide a reload action. Missing or invalid custom phrase sets fall back to built-in phrases.
+Пользовательские файлы реплик в UTF-8 хранятся в каталоге данных приложения XDG, в `characters/oleg`. Формат — `event=phrase`; ключи событий могут повторяться. В разделе «Характер» есть команда перечитывания файлов. Если пользовательский набор отсутствует или некорректен, используются встроенные реплики.
 
-The notification monitor is passive and does not replace the desktop notification service. The delivery queue and notification history are bounded and held in memory. Notification text and music metadata are not written to the diagnostic log or saved as persistent history. A bounded diagnostic log records lifecycle events and significant errors. Audio analysis uses the selected playback stream; it does not monitor the microphone. Album artwork is requested from the selected MPRIS player's `mpris:artUrl` only while the music panel is open.
+Монитор уведомлений работает пассивно и не заменяет системную службу уведомлений. Очередь доставки и история уведомлений ограничены по размеру и хранятся в оперативной памяти. Текст уведомлений и музыкальные метаданные не записываются в диагностический журнал и не сохраняются как постоянная история. Ограниченный диагностический журнал фиксирует жизненный цикл приложения и существенные ошибки. Анализ аудио использует выбранный поток воспроизведения и не прослушивает микрофон. Обложка запрашивается из `mpris:artUrl` выбранного MPRIS-плеера только при открытой музыкальной панели.
 
-## Known limitations
+## Известные ограничения
 
-- The application interface and built-in phrases are currently in Russian. English documentation does not mean that the application UI is localized.
-- Wayland does not provide ordinary clients with a global feed of clicks delivered to other applications. Panels can dismiss when the compositor reports a relevant focus change, and by `Esc` when keyboard focus is available. A click on another application's surface that does not change focus cannot be detected reliably.
-- Fullscreen detection uses COSMIC-specific Toplevel Info. Other compositors may not provide this protocol or equivalent output association, so automatic fullscreen behavior may be unavailable.
-- GPU metrics depend on available kernel interfaces and drivers. NVIDIA monitoring is optional and uses a temporary worker process. A driver or kernel operation stuck in an uninterruptible state cannot be forcibly stopped by a user-space timeout.
-- The v0.1.4 artwork support covers static PNG, JPEG and WebP images from permitted local-file and HTTP(S) sources. Unsupported, unsafe, oversized, damaged or unavailable images leave the existing placeholder visible.
-- GNOME, KDE Plasma, Sway, Hyprland, Niri, X11, ARM and non-NVIDIA GPU monitoring have not been validated as supported configurations.
+- Интерфейс приложения и встроенные реплики пока доступны на русском языке. Англоязычная документация не означает, что интерфейс приложения переведён.
+- Wayland не предоставляет обычным клиентским приложениям глобальный поток кликов, направленных в другие приложения. Панели могут закрываться при сообщаемом композитором изменении фокуса и по `Esc`, если доступен клавиатурный фокус. Если клик по чужому окну не меняет фокус, приложение не может надёжно его обнаружить.
+- Обнаружение полноэкранных окон использует специфичный для COSMIC протокол Toplevel Info. Другие композиторы могут не предоставлять этот протокол или эквивалентную информацию о мониторах, поэтому автоматическое поведение при полноэкранных окнах может быть недоступно.
+- Показатели GPU зависят от доступных интерфейсов ядра и драйверов. Мониторинг NVIDIA необязателен и выполняется временным дочерним процессом. Операцию драйвера или ядра, зависшую в непрерываемом состоянии, нельзя принудительно остановить тайм-аутом пользовательского процесса.
+- Поддержка обложек в v0.1.4 охватывает статические PNG, JPEG и WebP из разрешённых локальных файлов и источников HTTP(S). При неподдерживаемом, небезопасном, слишком большом, повреждённом или недоступном изображении остаётся стандартная заглушка.
+- GNOME, KDE Plasma, Sway, Hyprland, Niri, X11, ARM и мониторинг GPU AMD/Intel не проверялись как поддерживаемые конфигурации.
 
-## Performance and memory notes
+## Производительность и использование памяти
 
-Performance figures are measurements from specific builds and test conditions, not universal guarantees.
+Показатели ниже получены для конкретных сборок и условий испытаний и не являются универсальными гарантиями.
 
-| Build and condition | RSS | PSS |
+| Сборка и условия | RSS | PSS |
 | --- | ---: | ---: |
-| v0.1.2, normal operation on COSMIC at 128 px / 12 FPS, 15 s | 5.61 MiB | 2.17 MiB |
-| v0.1.4 development build, isolated Wayland, before network artwork | 5.65 MiB | 2.20 MiB |
-| Same process after first HTTP artwork load and panel closure | 13.51 MiB | 5.51 MiB |
-| Separate extended reproduction after multiple artwork requests and closure | 17.76 MiB | 9.69 MiB |
+| v0.1.2, обычная работа в COSMIC при 128 px / 12 FPS, 15 с | 5,61 МиБ | 2,17 МиБ |
+| Разрабатываемая v0.1.4, изолированный Wayland, до сетевой обложки | 5,65 МиБ | 2,20 МиБ |
+| Тот же процесс после первой HTTP-обложки и закрытия панели | 13,51 МиБ | 5,51 МиБ |
+| Отдельное расширенное повторение после нескольких запросов обложек и закрытия панели | 17,76 МиБ | 9,69 МиБ |
 
-The two post-network measurements come from separate test sequences and should not be treated as one continuous run. The memory investigation attributed the retained footprint mainly to newly mapped shared libraries and free-but-still-resident glibc allocator pages. About 4.59 MiB in a worker-thread arena was reported as free to the allocator while its pages remained resident. Ten repeated load/close cycles showed no monotonic memory growth; this is evidence from a bounded test, not a universal leak-free guarantee. No additional memory-reclamation optimization has been applied.
+Два замера после сетевой загрузки получены в разных последовательностях испытаний; их нельзя считать одним непрерывным запуском. Исследование связало остаточное потребление главным образом с новыми отображёнными библиотеками и свободными, но остающимися в резидентной памяти страницами аллокатора glibc. Около 4,59 МиБ в арене рабочего потока были свободны для аллокатора, но соответствующие страницы оставались резидентными. В десяти повторных циклах загрузки и закрытия монотонного роста памяти не обнаружено. Это результат ограниченного теста, а не универсальная гарантия отсутствия утечек. Дополнительная оптимизация принудительного освобождения памяти не применялась.
 
-## Documentation and license
+## Документация и лицензия
 
-- [Architecture](ARCHITECTURE.md)
-- [Modules](MODULES.md)
-- [Animations](ANIMATIONS.md)
-- [Compatibility](COMPATIBILITY.md)
-- [Changelog](CHANGELOG.md)
-- [Roadmap](ROADMAP.md)
-- [Contributing](CONTRIBUTING.md)
+- [Архитектура](ARCHITECTURE.md)
+- [Модули](MODULES.md)
+- [Анимации](ANIMATIONS.md)
+- [Совместимость](COMPATIBILITY.md)
+- [История версий](CHANGELOG.md)
+- [Планы](ROADMAP.md)
+- [Участие в разработке](CONTRIBUTING.md)
 
-Project-owned components are licensed under the MIT License, Copyright (c) 2026 Thanatos. Third-party components retain their own license terms; see `LICENSE`, `THIRD_PARTY_NOTICES.md` and the accompanying license files in the source repository.
+Собственные компоненты проекта распространяются по лицензии MIT, Copyright (c) 2026 Thanatos. Сторонние компоненты сохраняют собственные условия лицензирования; см. `LICENSE`, `THIRD_PARTY_NOTICES.md` и сопутствующие лицензионные файлы в исходном репозитории.
