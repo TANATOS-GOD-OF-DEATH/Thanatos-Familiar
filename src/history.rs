@@ -117,11 +117,11 @@ impl History {
             e.n.call = None;
         }
     }
-    #[cfg(test)]
     pub fn read(&mut self, key: Option<u64>) {
         for e in &mut self.entries {
             if key.is_none_or(|k| k == e.key) {
                 e.read = true;
+                e.seen = false;
             }
         }
         self.changed();
@@ -131,11 +131,6 @@ impl History {
             if !e.read && keys.contains(&e.key) {
                 e.seen = true;
             }
-        }
-    }
-    pub fn stage_all(&mut self) {
-        for e in &mut self.entries {
-            e.seen = true;
         }
     }
     pub fn finish_view(&mut self) {

@@ -604,8 +604,7 @@ impl Factory {
         let surface = self.compositor.create_surface(q, ());
         let sub = self.subs.get_subsurface(&surface, &s.base, q, ());
         let view = self.views.get_viewport(&surface, q, ());
-        let w = sw.min(width as i32);
-        let h = sh.min(height as i32);
+        let (w, h) = crate::fit_extent((width as i32, height as i32), (sw, sh));
         view.set_destination(w, h);
         let mask = self.compositor.create_region(q, ());
         for y in 0..h {
@@ -693,97 +692,390 @@ impl Factory {
         }
         if let Some(v) = &b.surface {
             let (w, h) = v.size;
-            let x = (px + b.cfg.size / 2 - w / 2).clamp(0, sw - w);
+            let x = (px + b.cfg.size / 2 - w / 2).clamp(0, (sw - w).max(0));
             let y = if v.below {
                 py + crate::sprite::height(b.cfg.size)
             } else {
                 py - h
             };
-            v.sub.set_position(x, y.clamp(0, sh - h));
+            v.sub.set_position(x, y.clamp(0, (sh - h).max(0)));
             s.base.commit();
         }
         Ok(())
     }
 }
 
-pub const MENU: (i32, i32) = (304, 406);
-pub const MINI: (i32, i32) = (236, 216);
-pub fn menu(
-    pixels: &mut [u8],
-    auto: bool,
-    notify: bool,
-    compact: bool,
-    tone: usize,
-    chatter: bool,
-) {
-    let font = Font::load();
-    let size = if compact { MINI } else { MENU };
-    let width = size.0 as usize;
-    let mut panel = vec![BG; width * size.1 as usize];
-    let items: &[_] = if compact {
-        &[
-            (0, "Развернуть Олега", LILAC, None),
-            (32, "Уведомления", TEXT, None),
-            (64, "Таймер", TEXT, None),
-            (96, "Настройки", TEXT, None),
-            (128, "Полностью скрыть", TEXT, None),
-            (160, "Выход", CORAL, None),
-        ]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Archive,
+    Music,
+    Status,
+    Timer,
+    Notifications,
+    Settings,
+    Minimize,
+    Hide,
+    Restore,
+    Exit,
+}
+use MenuAction as M;
+
+const MARGIN: usize = 12;
+const ROW_HEIGHT: i32 = 34;
+const HEADER_HEIGHT: i32 = 64;
+const REPLY_HEIGHT: i32 = 44;
+const APP_ICON: &[u8; 32 * 32 * 4] = include_bytes!("../assets/menu-icon.rgba");
+
+#[derive(Clone, Copy)]
+enum MenuRow {
+    Header,
+    Section(&'static str),
+    Space(i32),
+    Divider,
+    Action(&'static str, MenuAction, [u8; 8]),
+    Reply,
+}
+impl MenuRow {
+    fn height(self) -> i32 {
+        match self {
+            Self::Header => HEADER_HEIGHT,
+            Self::Section(_) => 22,
+            Self::Space(height) => height,
+            Self::Divider => 12,
+            Self::Action(..) => ROW_HEIGHT,
+            Self::Reply => REPLY_HEIGHT,
+        }
+    }
+    fn action(self) -> Option<MenuAction> {
+        match self {
+            Self::Action(_, action, _) => Some(action),
+            _ => None,
+        }
+    }
+}
+use MenuRow as R;
+
+const ARCHIVE_ICON: [u8; 8] = [255, 129, 165, 153, 165, 129, 255, 0];
+const MUSIC_ICON: [u8; 8] = [31, 17, 31, 17, 17, 115, 119, 102];
+const STATUS_ICON: [u8; 8] = [255, 129, 165, 219, 129, 255, 24, 126];
+const TIMER_ICON: [u8; 8] = [126, 66, 36, 24, 24, 36, 90, 126];
+const SETTINGS_ICON: [u8; 8] = [24, 90, 126, 231, 231, 126, 90, 24];
+const HIDE_ICON: [u8; 8] = [0, 60, 66, 165, 153, 66, 60, 0];
+const EXIT_ICON: [u8; 8] = [124, 68, 68, 95, 95, 68, 68, 124];
+const FULL: &[MenuRow] = &[
+    R::Header,
+    R::Space(14),
+    R::Section("Рабочие инструменты"),
+    R::Action("Загробная канцелярия", M::Archive, ARCHIVE_ICON),
+    R::Action("Музыка", M::Music, MUSIC_ICON),
+    R::Action("Состояние ПК", M::Status, STATUS_ICON),
+    R::Action("Таймер", M::Timer, TIMER_ICON),
+    R::Divider,
+    R::Action(
+        "Уведомления",
+        M::Notifications,
+        [24, 60, 66, 66, 66, 255, 0, 24],
+    ),
+    R::Divider,
+    R::Section("Управление"),
+    R::Action("Настройки", M::Settings, SETTINGS_ICON),
+    R::Action("Свернуть Олега", M::Minimize, [0, 0, 0, 0, 0, 126, 126, 0]),
+    R::Action("Скрыть персонажа", M::Hide, HIDE_ICON),
+    R::Divider,
+    R::Action("Выход", M::Exit, EXIT_ICON),
+    R::Space(12),
+    R::Reply,
+    R::Space(12),
+];
+const COMPACT: &[MenuRow] = &[
+    R::Header,
+    R::Space(14),
+    R::Action(
+        "Развернуть Олега",
+        M::Restore,
+        [0, 24, 60, 126, 24, 24, 24, 0],
+    ),
+    R::Divider,
+    R::Action("Загробная канцелярия", M::Archive, ARCHIVE_ICON),
+    R::Action("Таймер", M::Timer, TIMER_ICON),
+    R::Divider,
+    R::Action("Настройки", M::Settings, SETTINGS_ICON),
+    R::Action("Полностью скрыть", M::Hide, HIDE_ICON),
+    R::Divider,
+    R::Action("Выход", M::Exit, EXIT_ICON),
+    R::Space(12),
+    R::Reply,
+    R::Space(12),
+];
+
+fn menu_items(compact: bool) -> &'static [MenuRow] {
+    if compact {
+        COMPACT
     } else {
-        &[
-            (0, "Настройки", LILAC, None),
-            (32, "Скрыть персонажа", TEXT, None),
-            (64, "Автоскрытие при", TEXT, Some(auto)),
-            (120, "Уведомления", TEXT, Some(notify)),
-            (152, "Музыка", TEXT, None),
-            (184, "История уведомлений", TEXT, None),
-            (216, "Таймер", TEXT, None),
-            (248, "Состояние ПК", TEXT, None),
-            (280, "Свернуть Олега", LILAC, None),
-            (350, "Выход", CORAL, None),
-        ]
+        FULL
+    }
+}
+pub fn menu_extent(compact: bool) -> Point {
+    (
+        if compact { 280 } else { 320 },
+        menu_items(compact).iter().map(|row| row.height()).sum(),
+    )
+}
+fn menu_rows(compact: bool) -> impl Iterator<Item = (i32, MenuRow)> {
+    menu_items(compact).iter().copied().scan(0, |y, row| {
+        let start = *y;
+        *y += row.height();
+        Some((start, row))
+    })
+}
+pub fn menu_hit(compact: bool, (x, y): Point) -> Option<MenuAction> {
+    let (width, height) = menu_extent(compact);
+    if !(MARGIN as i32..width - MARGIN as i32).contains(&x) || !(0..height).contains(&y) {
+        return None;
+    }
+    menu_rows(compact)
+        .find(|(top, row)| (*top..*top + row.height()).contains(&y))
+        .and_then(|(_, row)| row.action())
+}
+
+#[derive(Default)]
+pub struct MenuHover {
+    action: Option<MenuAction>,
+    line: Option<String>,
+    pub revision: u32,
+}
+impl MenuHover {
+    pub fn update(&mut self, action: Option<MenuAction>, tone: usize, chatter: bool) -> bool {
+        if action == self.action {
+            return false;
+        }
+        self.action = action;
+        self.line = if chatter {
+            match action {
+                Some(M::Minimize) => Some(phrases::say(tone, "fold")),
+                Some(M::Exit) => Some(phrases::say(tone, "exit")),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+}
+
+pub fn menu(pixels: &mut [u8], notify: bool, compact: bool, hover: &MenuHover) {
+    use crate::settings::{draw_switch, BG, DIM, EDGE, LIGHT, SIDE, TILE, WHITE};
+    let font = Font::load();
+    let (width, height) = menu_extent(compact);
+    let width = width as usize;
+    let mut panel = vec![BG; width * height as usize];
+    let row_text = |panel: &mut [u32], label: &str, x: usize, y: usize, max: usize, color, bold| {
+        if let Some(line) = font.limited(label, max, bold, 1).first() {
+            font.draw_at(panel, width, line, (x as i32, y), color, bold);
+        }
     };
-    for &(y, label, color, checked) in items {
-        panel[y * width..(y + 1) * width].fill(if y == 0 { LILAC } else { 0xff432858 });
-        font.draw_at(&mut panel, width, label, (12, y + 6), color, true);
-        if chatter && matches!(y, 160 | 280 | 350) {
-            let line = phrases::say(tone, if y == 280 { "fold" } else { "exit" });
-            for (i, s) in font
-                .limited(&line, width - 24, false, if y == 280 { 2 } else { 1 })
-                .iter()
-                .enumerate()
-            {
-                font.draw_at(
+    for (top, row) in menu_rows(compact) {
+        let y = top as usize;
+        match row {
+            R::Header => {
+                panel[y * width..(y + HEADER_HEIGHT as usize) * width].fill(SIDE);
+                // Exact pixels of the supplied 32 px launcher icon, alpha-blended over the header.
+                for (i, rgba) in APP_ICON.chunks_exact(4).enumerate() {
+                    let p = &mut panel[(y + 16 + i / 32) * width + MARGIN + i % 32];
+                    let a = u32::from(rgba[3]);
+                    let mix = |fg: u8, shift: u32| {
+                        (u32::from(fg) * a + (*p >> shift & 255u32) * (255 - a)) / 255
+                    };
+                    *p = 0xff000000
+                        | (mix(rgba[0], 16) << 16)
+                        | (mix(rgba[1], 8) << 8)
+                        | mix(rgba[2], 0);
+                }
+                let x = MARGIN + 32 + 12;
+                row_text(
                     &mut panel,
-                    width,
-                    s,
-                    (12, y + 29 + 19 * i),
-                    0xffccb9df,
+                    "Олег",
+                    x,
+                    y + 4,
+                    width - x - MARGIN,
+                    LIGHT,
+                    true,
+                );
+                row_text(
+                    &mut panel,
+                    "Младший специалист",
+                    x,
+                    y + 21,
+                    width - x - MARGIN,
+                    DIM,
+                    false,
+                );
+                row_text(
+                    &mut panel,
+                    "по загробным делам",
+                    x,
+                    y + 37,
+                    width - x - MARGIN,
+                    DIM,
                     false,
                 );
             }
-        }
-        if !compact && y == 64 {
-            font.draw_at(
-                &mut panel,
-                width,
-                "полноэкранном приложении",
-                (12, y + 28),
-                TEXT,
-                true,
-            );
-        }
-        if let Some(active) = checked {
-            for j in y + 12..y + 21 {
-                panel[j * width + 278..j * width + 287].fill(if active {
-                    LILAC
-                } else {
-                    0xff50475f
-                });
+            R::Section(label) => {
+                row_text(&mut panel, label, MARGIN, y, width - 2 * MARGIN, DIM, true);
+            }
+            R::Space(_) => {}
+            R::Divider => {
+                panel[(y + 5) * width + MARGIN..(y + 5) * width + width - MARGIN].fill(EDGE);
+            }
+            R::Reply => {
+                for yy in y..y + REPLY_HEIGHT as usize {
+                    panel[yy * width + MARGIN..yy * width + width - MARGIN].fill(SIDE);
+                }
+                if let Some(line) = &hover.line {
+                    for (i, line) in font
+                        .limited(line, width - 2 * MARGIN - 16, false, 2)
+                        .iter()
+                        .enumerate()
+                    {
+                        font.draw_at(
+                            &mut panel,
+                            width,
+                            line,
+                            ((MARGIN + 8) as i32, y + 2 + i * 19),
+                            DIM,
+                            false,
+                        );
+                    }
+                }
+            }
+            R::Action(label, action, icon) => {
+                let hovered = hover.action == Some(action);
+                let background = if hovered { TILE } else { BG };
+                if hovered {
+                    for yy in y..y + ROW_HEIGHT as usize {
+                        panel[yy * width + MARGIN..yy * width + width - MARGIN].fill(background);
+                    }
+                }
+                let color = match action {
+                    M::Exit => CORAL,
+                    M::Restore | M::Minimize | M::Settings => LIGHT,
+                    _ => WHITE,
+                };
+                let icon_x = MARGIN + 4;
+                for (dy, bits) in icon.iter().enumerate() {
+                    for dx in 0..8 {
+                        if bits & (128 >> dx) != 0 {
+                            for yy in y + 9 + dy * 2..y + 11 + dy * 2 {
+                                panel[yy * width + icon_x + dx * 2
+                                    ..yy * width + icon_x + 2 + dx * 2]
+                                    .fill(color);
+                            }
+                        }
+                    }
+                }
+                let text_x = icon_x + 16 + 12;
+                row_text(
+                    &mut panel,
+                    label,
+                    text_x,
+                    y + 7,
+                    width - text_x - if action == M::Notifications { 52 } else { 32 },
+                    color,
+                    true,
+                );
+                if action == M::Notifications {
+                    // Same switch shape as settings, reduced to the menu's 32×18 target.
+                    let mut switch = [background; 42 * 23];
+                    draw_switch(&mut switch, 42, 0, 0, notify);
+                    for dy in 0..18 {
+                        for dx in 0..32 {
+                            panel[(y + 8 + dy) * width + width - MARGIN - 36 + dx] =
+                                switch[dy * 23 / 18 * 42 + dx * 42 / 32];
+                        }
+                    }
+                } else if matches!(
+                    action,
+                    M::Archive | M::Music | M::Status | M::Timer | M::Settings
+                ) {
+                    row_text(&mut panel, ">", width - MARGIN - 12, y + 7, 12, DIM, true);
+                }
             }
         }
     }
     for (bytes, color) in pixels.chunks_exact_mut(4).zip(panel) {
         bytes.copy_from_slice(&color.to_ne_bytes());
     }
+}
+
+#[test]
+fn shared_menu_geometry() {
+    for compact in [false, true] {
+        let (w, h) = menu_extent(compact);
+        let expected = if compact {
+            vec![
+                M::Restore,
+                M::Archive,
+                M::Timer,
+                M::Settings,
+                M::Hide,
+                M::Exit,
+            ]
+        } else {
+            vec![
+                M::Archive,
+                M::Music,
+                M::Status,
+                M::Timer,
+                M::Notifications,
+                M::Settings,
+                M::Minimize,
+                M::Hide,
+                M::Exit,
+            ]
+        };
+        let mut actual = Vec::new();
+        for (y, row) in menu_rows(compact) {
+            for yy in y..y + row.height() {
+                assert_eq!(menu_hit(compact, (MARGIN as i32, yy)), row.action());
+                assert_eq!(menu_hit(compact, (w - MARGIN as i32 - 1, yy)), row.action());
+                assert_eq!(menu_hit(compact, (MARGIN as i32 - 1, yy)), None);
+                assert_eq!(menu_hit(compact, (w - MARGIN as i32, yy)), None);
+            }
+            if let R::Action(label, action, _) = row {
+                actual.push(action);
+                let width = w as usize
+                    - (MARGIN + 4 + 16 + 12)
+                    - if action == M::Notifications { 52 } else { 32 };
+                let font = Font::load();
+                assert_eq!(font.limited(label, width, true, 1), vec![label.to_string()]);
+            }
+        }
+        assert_eq!(actual, expected);
+        for p in [(-1, 0), (w, 0), (0, -1), (w / 2, h)] {
+            assert_eq!(menu_hit(compact, p), None);
+        }
+    }
+}
+
+#[test]
+fn hover_selects_a_reply_once_per_entry() {
+    let mut hover = MenuHover::default();
+    assert!(hover.update(Some(M::Minimize), 2, true));
+    let line = hover.line.clone();
+    let revision = hover.revision;
+    assert!(line.is_some());
+    for _ in 0..10 {
+        assert!(!hover.update(Some(M::Minimize), 2, true));
+        assert_eq!(hover.line, line);
+        assert_eq!(hover.revision, revision);
+    }
+    assert!(hover.update(Some(M::Music), 2, true));
+    assert!(hover.line.is_none());
+    assert!(hover.update(Some(M::Exit), 2, true));
+    assert!(hover.line.is_some());
+    assert!(hover.update(None, 2, true));
+    assert!(hover.line.is_none());
+    assert!(hover.update(Some(M::Exit), 2, false));
+    assert!(hover.line.is_none());
 }

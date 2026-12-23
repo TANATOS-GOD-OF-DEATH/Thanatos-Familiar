@@ -2,6 +2,7 @@ mod diagnostics;
 use diagnostics::log;
 mod sound;
 use sound::Cue;
+mod art;
 mod behavior;
 mod bubble;
 mod game;
@@ -73,6 +74,10 @@ struct App {
     prefs: Settings,
     seat: wl_seat::WlSeat,
     window: Option<Window>,
+    close_window_requested: bool,
+    keyboard_available: bool,
+    menu_keyboard: Option<settings::Keyboard>,
+    menu_keyboard_output: Option<u32>,
     action: Option<Action>,
     moved: bool,
     behavior: Behavior,
@@ -94,7 +99,7 @@ struct App {
     unread: bool,
     click_candidate: bool,
     menu: bool,
-    auto: bool,
+    menu_hover: bubble::MenuHover,
     notify: bool,
     dismiss_notice: bool,
     command: Option<Command>,
@@ -152,6 +157,105 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for App {
         }
     }
 }
+// Shrink only interface surfaces when an output is too small, retaining their aspect ratio.
+fn panel_screen_size(screens: &[Screen]) -> Point {
+    screens
+        .iter()
+        .filter(|s| s.configured && !s.retired && s.size.0 > 0 && s.size.1 > 0)
+        .fold((i32::MAX, i32::MAX), |size, s| {
+            (size.0.min(s.size.0), size.1.min(s.size.1))
+        })
+}
+fn fit_extent(extent: Point, screen: Point) -> Point {
+    let (w, h) = extent;
+    let (sw, sh) = (screen.0.max(1), screen.1.max(1));
+    if w <= sw && h <= sh {
+        extent
+    } else if i64::from(sw) * i64::from(h) <= i64::from(sh) * i64::from(w) {
+        (
+            sw,
+            (i64::from(h) * i64::from(sw) / i64::from(w)).max(1) as i32,
+        )
+    } else {
+        (
+            (i64::from(w) * i64::from(sh) / i64::from(h)).max(1) as i32,
+            sh,
+        )
+    }
+}
+
+fn logical_point(point: Point, display: Point, logical: Point) -> Option<Point> {
+    let (x, y) = point;
+    if !(0..display.0).contains(&x) || !(0..display.1).contains(&y) {
+        return None;
+    }
+    Some((
+        (i64::from(x) * i64::from(logical.0) / i64::from(display.0)) as i32,
+        (i64::from(y) * i64::from(logical.1) / i64::from(display.1)) as i32,
+    ))
+}
+
+fn fit_position(pos: Point, screen: Point, extent: Point) -> Point {
+    (
+        pos.0.clamp(0, (screen.0 - extent.0).max(0)),
+        pos.1.clamp(0, (screen.1 - extent.1).max(0)),
+    )
+}
+
+#[test]
+fn menu_position_at_edges() {
+    for compact in [false, true] {
+        let extent = bubble::menu_extent(compact);
+        assert_eq!(
+            fit_position((1900, 1050), (1920, 1080), extent),
+            (1920 - extent.0, 1080 - extent.1)
+        );
+        assert_eq!(fit_position((-10, -5), (1920, 1080), extent), (0, 0));
+        assert_eq!(fit_position((50, 50), (100, 100), extent), (0, 0));
+    }
+}
+
+#[test]
+fn small_output_menu_and_panel_geometry() {
+    for compact in [false, true] {
+        let logical = bubble::menu_extent(compact);
+        let display = fit_extent(logical, (280, 220));
+        assert!(display.0 <= 280 && display.1 <= 220);
+        for y in 0..display.1 {
+            let at = logical_point((0, y), display, logical).unwrap();
+            assert!((0..logical.1).contains(&at.1));
+        }
+        let last = logical_point((display.0 - 1, display.1 - 1), display, logical).unwrap();
+        assert_eq!(bubble::menu_hit(compact, last), None);
+        assert!((0..display.1).any(|y| {
+            let at = logical_point((display.0 / 2, y), display, logical).unwrap();
+            bubble::menu_hit(compact, at) == Some(bubble::MenuAction::Exit)
+        }));
+        assert_eq!(logical_point((display.0, 0), display, logical), None);
+    }
+    assert_eq!(fit_extent((728, 512), (640, 480)), (640, 450));
+    assert_eq!(fit_extent((728, 512), (1920, 1080)), (728, 512));
+}
+
+fn resize_icon(pos: Point, screen: Point, old: i32, new: i32) -> Point {
+    let delta = (old - new) / 2;
+    (
+        (pos.0 + delta).clamp(0, (screen.0 - new).max(0)),
+        (pos.1 + delta).clamp(0, (screen.1 - new).max(0)),
+    )
+}
+
+#[test]
+fn compact_resize_preserves_center_and_clamps_edges() {
+    assert_eq!(resize_icon((200, 300), (1920, 1080), 32, 128), (152, 252));
+    assert_eq!(resize_icon((152, 252), (1920, 1080), 128, 32), (200, 300));
+    assert_eq!(
+        resize_icon((1888, 1048), (1920, 1080), 32, 128),
+        (1792, 952)
+    );
+    assert_eq!(resize_icon((0, 0), (1920, 1080), 24, 128), (0, 0));
+}
+
 impl App {
     fn center_icon(&self) -> Point {
         let n = self.prefs.icon_size;
@@ -167,8 +271,8 @@ impl App {
             self.icon = (ix, iy);
         }
         let n = self.prefs.icon_size;
-        self.icon.0 = self.icon.0.clamp(0, screen.size.0 - n);
-        self.icon.1 = self.icon.1.clamp(0, screen.size.1 - n);
+        self.icon.0 = self.icon.0.clamp(0, (screen.size.0 - n).max(0));
+        self.icon.1 = self.icon.1.clamp(0, (screen.size.1 - n).max(0));
     }
     fn position(&self, compact: bool) -> Position {
         let icon = if self.folded.is_some() {
@@ -185,11 +289,10 @@ impl App {
     }
     fn extent(&self) -> Point {
         if self.menu {
-            if self.folded.is_some() {
-                bubble::MINI
-            } else {
-                bubble::MENU
-            }
+            fit_extent(
+                bubble::menu_extent(self.folded.is_some()),
+                self.screens[self.current].size,
+            )
         } else if self.folded.is_some() {
             (self.prefs.icon_size, self.prefs.icon_size)
         } else {
@@ -204,10 +307,7 @@ impl App {
         } else {
             self.pos
         };
-        (
-            pos.0.min((s.size.0 - size).max(0)),
-            pos.1.min((s.size.1 - height).max(0)),
-        )
+        fit_position(pos, s.size, (size, height))
     }
     fn paint(
         &mut self,
@@ -231,7 +331,9 @@ impl App {
         let pos = self.draw_pos();
         let scale = if self.folded.is_some() { 1 } else { size / 32 };
         let image = if self.menu {
-            [1 + u32::from(self.auto) + 2 * u32::from(self.notify); sprite::PIXELS]
+            let mut image = [0x100 + u32::from(self.notify); sprite::PIXELS];
+            image[1] = self.menu_hover.revision;
+            image
         } else {
             if self.folded.is_some() {
                 [4 + u32::from(self.unread); sprite::PIXELS]
@@ -279,14 +381,26 @@ impl App {
             let pixels = &mut self.pixels;
             self.runs.clear();
             if self.menu {
-                bubble::menu(
-                    pixels,
-                    self.auto,
-                    self.notify,
-                    self.folded.is_some(),
-                    self.prefs.tone,
-                    self.prefs.chatter,
-                );
+                let logical = bubble::menu_extent(self.folded.is_some());
+                if (size, height) == logical {
+                    bubble::menu(pixels, self.notify, self.folded.is_some(), &self.menu_hover);
+                } else {
+                    let mut full = vec![0; (logical.0 * logical.1 * 4) as usize];
+                    bubble::menu(
+                        &mut full,
+                        self.notify,
+                        self.folded.is_some(),
+                        &self.menu_hover,
+                    );
+                    for y in 0..height {
+                        for x in 0..size {
+                            let (lx, ly) = logical_point((x, y), (size, height), logical).unwrap();
+                            let source = ((ly * logical.0 + lx) * 4) as usize;
+                            let target = ((y * size + x) * 4) as usize;
+                            pixels[target..target + 4].copy_from_slice(&full[source..source + 4]);
+                        }
+                    }
+                }
                 self.runs.push((0, 0, size));
             } else if self.folded.is_some() {
                 sprite::icon(pixels, size, self.unread, &mut self.runs);
@@ -353,6 +467,100 @@ impl App {
         }
         Ok(())
     }
+    fn menu_point(&self) -> Option<Point> {
+        if !self.menu || self.focus != Some(self.current) {
+            return None;
+        }
+        let (ox, oy) = self.screens[self.current].origin;
+        let (x, y) = self.draw_pos();
+        let offset = (self.pointer.0 - ox - x, self.pointer.1 - oy - y);
+        logical_point(
+            offset,
+            self.extent(),
+            bubble::menu_extent(self.folded.is_some()),
+        )
+    }
+    fn menu_pointer(&self) -> Option<bubble::MenuAction> {
+        bubble::menu_hit(self.folded.is_some(), self.menu_point()?)
+    }
+    fn update_menu_hover(&mut self) {
+        let action = self.menu_pointer();
+        self.dirty |= self
+            .menu_hover
+            .update(action, self.prefs.tone, self.prefs.chatter);
+    }
+    fn toggle_menu(&mut self) {
+        self.menu = !self.menu;
+        self.update_menu_hover();
+        self.dirty = true;
+    }
+    fn close_menu(&mut self) {
+        if self.menu {
+            self.toggle_menu();
+        }
+    }
+
+    // Only clicks actually delivered to one of our own surfaces are observable.
+    // Header, footer and blank areas inside the menu are still inside the panel.
+    fn local_left_press(&mut self) {
+        let in_window = self.window.as_ref().is_some_and(|w| w.pointer.is_some());
+        let on_overlay = self.focus.is_some() || self.over_badge || self.over_bubble;
+        if self.menu && (in_window || on_overlay) && self.menu_point().is_none() {
+            self.close_menu();
+        }
+        if self.window.is_some() && !in_window && on_overlay {
+            self.close_window_requested = true;
+        }
+    }
+
+    fn sync_keyboards(&mut self, q: &Q) {
+        if let Some(window) = &mut self.window {
+            if self.keyboard_available && window.keyboard.is_none() {
+                window.keyboard = Some(settings::Keyboard::new(&self.seat, q));
+            } else if !self.keyboard_available {
+                window.keyboard = None;
+            }
+        }
+        // On-demand is ordinary compositor-controlled focus, never an exclusive grab.
+        // Only the active menu's output requests keyboard focus.
+        let wanted = self
+            .screens
+            .get(self.current)
+            .filter(|s| {
+                self.menu
+                    && self.keyboard_available
+                    && wayland_client::Proxy::version(&s.layer) >= 4
+            })
+            .map(|s| s.id);
+        if self.menu_keyboard_output != wanted {
+            if let Some(old) = self.menu_keyboard_output {
+                if let Some(s) = self.screens.iter().find(|s| s.id == old && !s.retired) {
+                    s.layer
+                        .set_keyboard_interactivity(layer::KeyboardInteractivity::None);
+                    s.base.commit();
+                }
+            }
+            self.menu_keyboard = None;
+            self.menu_keyboard_output = wanted;
+            if let Some(id) = wanted {
+                let s = self.screens.iter().find(|s| s.id == id).unwrap();
+                self.menu_keyboard = Some(settings::Keyboard::new(&self.seat, q));
+                s.layer
+                    .set_keyboard_interactivity(layer::KeyboardInteractivity::OnDemand);
+                s.base.commit();
+            }
+        }
+    }
+    fn close_window(&mut self, control: &mut Control) {
+        if self.window.take().is_some_and(|w| w.archive) {
+            control.inbox.history.finish_view();
+        }
+        #[cfg(target_env = "gnu")]
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
     fn motion(&mut self, x: f64, y: f64) {
         if let Some(w) = self.window.as_mut().filter(|w| w.pointer.is_some()) {
             w.pointer = Some((x as i32, y as i32));
@@ -361,6 +569,10 @@ impl App {
         let Some(i) = self.focus else { return };
         let (ox, oy) = self.screens[i].origin;
         self.pointer = (ox + x.floor() as i32, oy + y.floor() as i32);
+        if self.menu {
+            self.update_menu_hover();
+            return;
+        }
         if self.folded.is_none()
             && self.prefs.petting
             && !self.menu
@@ -403,8 +615,8 @@ impl App {
                     if self.folded.is_some() {
                         let n = self.prefs.icon_size;
                         let icon = (
-                            (x - dx).clamp(0, s.size.0 - n),
-                            (y - dy).clamp(0, s.size.1 - n),
+                            (x - dx).clamp(0, (s.size.0 - n).max(0)),
+                            (y - dy).clamp(0, (s.size.1 - n).max(0)),
                         );
                         if self.current != j || self.icon != icon {
                             self.current = j;
@@ -504,29 +716,42 @@ impl App {
         let (ox, oy) = self.screens[self.current].origin;
         let pos = self.draw_pos();
         let offset = (self.pointer.0 - ox - pos.0, self.pointer.1 - oy - pos.1);
+        if self.menu && button == 0x110 {
+            use bubble::MenuAction as M;
+            let Some(action) = self.menu_pointer() else {
+                return;
+            };
+            match action {
+                M::Archive => self.action = Some(Action::Archive),
+                M::Music => self.action = Some(Action::Music),
+                M::Status => self.action = Some(Action::Status),
+                M::Timer => self.action = Some(Action::Timer),
+                M::Notifications => self.command = Some(Command::Notifications),
+                M::Settings => self.action = Some(Action::Open),
+                M::Minimize => self.command = Some(Command::Minimize),
+                M::Hide => self.command = Some(Command::On),
+                M::Restore => self.command = Some(Command::Restore),
+                M::Exit => {
+                    log(if self.folded.is_some() {
+                        "exit from icon menu"
+                    } else {
+                        "exit from menu"
+                    });
+                    self.quit = true;
+                }
+            }
+            self.menu = false;
+            self.update_menu_hover();
+            self.dirty = true;
+            if self.folded.is_none() {
+                self.behavior.interact(Instant::now(), false);
+            }
+            return;
+        }
         if self.folded.is_some() {
             match button {
                 0x111 if self.grab.is_none() => {
-                    self.menu = !self.menu;
-                    self.dirty = true;
-                }
-                0x110 if self.menu => {
-                    if (0..bubble::MINI.0).contains(&offset.0) {
-                        match offset.1 {
-                            0..=31 => self.command = Some(Command::Restore),
-                            32..=63 => self.action = Some(Action::Archive),
-                            64..=95 => self.action = Some(Action::Timer),
-                            96..=127 => self.action = Some(Action::Open),
-                            128..=159 => self.command = Some(Command::On),
-                            160..=215 => {
-                                log("exit from icon menu");
-                                self.quit = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                    self.menu = false;
-                    self.dirty = true;
+                    self.toggle_menu();
                 }
                 0x110 => {
                     self.click_candidate = true;
@@ -537,32 +762,7 @@ impl App {
             return;
         }
         match button {
-            0x111 if self.grab.is_none() => self.menu = !self.menu,
-            0x110 if self.menu => {
-                match offset.1 {
-                    0..=31 => self.action = Some(Action::Open),
-                    32..=63 => self.command = Some(Command::On),
-                    64..=119 => {
-                        self.command = Some(if self.auto {
-                            Command::AutoOff
-                        } else {
-                            Command::AutoOn
-                        })
-                    }
-                    120..=151 => self.command = Some(Command::Notifications),
-                    152..=183 => self.action = Some(Action::Music),
-                    184..=215 => self.action = Some(Action::Archive),
-                    216..=247 => self.action = Some(Action::Timer),
-                    248..=279 => self.action = Some(Action::Status),
-                    280..=349 => self.command = Some(Command::Minimize),
-                    350..=405 if (0..bubble::MENU.0).contains(&offset.0) => {
-                        log("exit from menu");
-                        self.quit = true;
-                    }
-                    _ => {}
-                }
-                self.menu = false;
-            }
+            0x111 if self.grab.is_none() => self.toggle_menu(),
             0x110 => {
                 self.click_candidate = true;
                 self.grab = Some(offset);
@@ -617,6 +817,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 a.over_badge = false;
                 a.over_bubble = false;
                 a.focus = None;
+                a.update_menu_hover();
                 a.click_candidate = false;
                 a.button(0x110, false);
             }
@@ -642,11 +843,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                     .filter(|w| w.pointer.is_some() && (w.archive || w.page == 7))
                 {
                     w.dirty |= w.view.scroll(value.signum() as i32);
-                } else if a.folded.is_none()
-                    && a.prefs.wheel
-                    && !a.menu
-                    && a.grab.is_none()
-                    && a.focus == Some(a.current)
+                } else if a.prefs.wheel && !a.menu && a.grab.is_none() && a.focus == Some(a.current)
                 {
                     // The base surface accepts input only on the opaque sprite runs.
                     let mut cfg = match a.action {
@@ -654,15 +851,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                         None => a.prefs,
                         _ => return,
                     };
-                    let sizes = config::SIZES;
-                    let i = sizes.partition_point(|&v| v < cfg.size);
-                    let j = if value < 0. {
-                        (i + 1).min(sizes.len() - 1)
+                    let old = cfg;
+                    if a.folded.is_some() {
+                        cfg.icon_size =
+                            config::next_size(&config::ICON_SIZES, cfg.icon_size, value < 0.);
                     } else {
-                        i.saturating_sub(1)
-                    };
-                    if i != j {
-                        cfg.size = sizes[j];
+                        cfg.size = config::next_size(&config::SIZES, cfg.size, value < 0.);
+                    }
+                    if cfg != old {
                         a.action = Some(Action::Set(cfg));
                     }
                 }
@@ -679,11 +875,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 } else {
                     a.buttons = a.buttons.saturating_sub(1);
                 }
+                if state == wl_pointer::ButtonState::Pressed && button == 0x110 {
+                    a.local_left_press();
+                }
                 if let Some(w) = &a.window {
                     if let Some(pt) = w.pointer {
                         if state == wl_pointer::ButtonState::Pressed && button == 0x110 {
                             a.action = w.action(pt);
-                            if a.action.is_none() && pt.1 < 62 {
+                            if a.action.is_none() && w.logical_point(pt).is_some_and(|p| p.1 < 62) {
                                 w.top._move(&a.seat, serial);
                             }
                         }
@@ -698,7 +897,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
 }
 impl Dispatch<wl_seat::WlSeat, ()> for App {
     fn event(
-        _: &mut Self,
+        a: &mut Self,
         seat: &wl_seat::WlSeat,
         e: wl_seat::Event,
         _: &(),
@@ -712,6 +911,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for App {
             if c.contains(wl_seat::Capability::Pointer) {
                 seat.get_pointer(q, ());
             }
+            a.keyboard_available = c.contains(wl_seat::Capability::Keyboard);
         }
     }
 }
@@ -868,6 +1068,7 @@ impl App {
         self.grab = None;
         self.buttons = 0;
         self.menu = false;
+        self.update_menu_hover();
         self.over_badge = false;
         self.over_bubble = false;
         self.click_candidate = false;
@@ -971,6 +1172,7 @@ fn run(mut control: Control) -> Result<(), Box<dyn std::error::Error>> {
         control.inbox.resume();
         log("visible");
         let again = visible(&mut control, std::mem::take(&mut first))?;
+        control.art.discard();
         control.inbox.history.finish_view();
         if !again {
             return Ok(());
@@ -1078,6 +1280,10 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
         prefs: control.cfg,
         seat,
         window: None,
+        close_window_requested: false,
+        keyboard_available: false,
+        menu_keyboard: None,
+        menu_keyboard_output: None,
         action: None,
         moved: false,
         previous: [0; sprite::PIXELS],
@@ -1099,7 +1305,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
         unread: false,
         click_candidate: false,
         menu: false,
-        auto: control.cfg.auto,
+        menu_hover: Default::default(),
         notify: control.inbox.enabled(),
         dismiss_notice: false,
         command: None,
@@ -1191,6 +1397,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                     app.pos = s.clamp(app.pos, size);
                 }
                 let output = s.name.clone();
+                control.output.clone_from(&output);
                 let restore = !placed && chosen.is_some() && control.cfg.compact;
                 if app.folded.is_some() {
                     if !placed {
@@ -1199,6 +1406,9 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                     app.place_icon(if restore { control.place.folded } else { None });
                 }
                 placed = true;
+                if let Some(window) = &mut app.window {
+                    window.fit_to(panel_screen_size(&app.screens));
+                }
                 if !app.screens.iter().any(|candidate| !candidate.configured)
                     && !control.place.output.is_empty()
                     && (output != control.place.output
@@ -1209,6 +1419,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 }
                 next = Instant::now();
             } else {
+                control.output.clear();
                 log("waiting for usable output");
                 control.rhythm.stop();
                 app.window = None;
@@ -1234,6 +1445,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
             poll_display(&conn, &events, control, control.timer, -1)?;
             continue;
         }
+        control.output.clone_from(&app.screens[app.current].name);
         if std::mem::take(&mut control.recall) {
             retry_layers = false;
             app.reset_pointer();
@@ -1254,6 +1466,9 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
             control.apply(cmd);
         }
         let mut redraw = false;
+        if std::mem::take(&mut app.close_window_requested) {
+            app.close_window(control);
+        }
         if let Some(action) = app.action.take() {
             redraw = true;
             match action {
@@ -1292,6 +1507,8 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                         let from_music = app.window.as_ref().is_some_and(|w| w.panel);
                         let mut window = Window::new(
                             &app.compositor,
+                            &bubbles.views,
+                            panel_screen_size(&app.screens),
                             globals.bind(q, 1..=1, ())?,
                             q,
                             panel,
@@ -1303,7 +1520,6 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                         } else if archive {
                             window.archive = true;
                             window.top.set_title("Загробная канцелярия".into());
-                            window.keyboard = Some(settings::Keyboard::new(&app.seat, q));
                             window.view.remark = control.inbox.history.remark(control.cfg.tone);
                         } else if from_music && !timer {
                             window.page = 5;
@@ -1313,13 +1529,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 }
                 Action::PlayerVolume(up) => control.music.adjust_volume(control.cfg.player, up),
                 Action::Transport(i) => control.music.command(control.cfg.player, i),
-                Action::Close => {
-                    app.window = None;
-                    #[cfg(target_env = "gnu")]
-                    unsafe {
-                        libc::malloc_trim(0);
-                    }
-                }
+                Action::Close => app.close_window(control),
                 Action::Page(page) => {
                     if let Some(w) = &mut app.window {
                         w.page = page;
@@ -1329,18 +1539,26 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 Action::Set(cfg) => control.update(cfg),
                 Action::Reset => {
                     if let Some(w) = &mut app.window {
-                        w.startup_error = config::set_autostart(false).is_err();
+                        w.reset_confirm = true;
                     }
-                    control.inbox.history.excluded.clear();
-                    control.update(Settings::default());
+                }
+                Action::CancelReset => {
+                    if let Some(w) = &mut app.window {
+                        w.reset_confirm = false;
+                    }
+                }
+                Action::ConfirmReset => {
+                    if let Some(w) = app.window.as_mut().filter(|w| w.reset_confirm) {
+                        w.reset_confirm = false;
+                        w.startup_error = config::set_autostart(false).is_err();
+                        control.inbox.history.excluded.clear();
+                        control.update(Settings::default());
+                    }
                 }
                 Action::DiskEdit(i) => {
                     if let Some(w) = &mut app.window {
                         if let Some(s) = &mut w.status {
                             s.edit(i);
-                            if w.keyboard.is_none() {
-                                w.keyboard = Some(settings::Keyboard::new(&app.seat, q));
-                            }
                         }
                     }
                 }
@@ -1394,11 +1612,11 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 app.layout_changed = true;
             }
             if old.icon_size != cfg.icon_size && app.folded.is_some() {
-                let (w, h) = app.screens[app.current].size;
-                let delta = (old.icon_size - cfg.icon_size) / 2;
-                app.icon = (
-                    (app.icon.0 + delta).clamp(0, w - cfg.icon_size),
-                    (app.icon.1 + delta).clamp(0, h - cfg.icon_size),
+                app.icon = resize_icon(
+                    app.icon,
+                    app.screens[app.current].size,
+                    old.icon_size,
+                    cfg.icon_size,
                 );
             }
             if old.flight != cfg.flight {
@@ -1429,7 +1647,6 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 check = Instant::now();
                 app.bubble.dismiss();
             }
-            app.auto = cfg.auto;
             app.notify = control.inbox.enabled();
             if old.tone != cfg.tone {
                 app.bubble.retone(cfg.tone);
@@ -1589,6 +1806,15 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
         {
             app.window = None;
         }
+        app.sync_keyboards(q);
+        let art_changed = if compact || !control.cfg.music {
+            control.art.discard()
+        } else {
+            control.art.update(
+                app.window.as_ref().is_some_and(|w| w.panel),
+                control.music.selected(control.cfg.player),
+            )
+        };
         if let Some(w) = &mut app.window {
             if let Some(status) = &mut w.status {
                 w.dirty |= status.update(now);
@@ -1608,6 +1834,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
                 }
             }
             w.dirty |= redraw
+                || (art_changed && w.panel)
                 || (changed && (w.panel || w.page == 5))
                 || (changed_history && (w.archive || w.page == 7));
             w.render(&bubbles.shm, q, control)?;
@@ -1648,7 +1875,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
             app.behavior.interact(now, false);
         }
         let wake_line = app.behavior.auto_wake(now, control.cfg);
-        if now >= next && (app.behavior.needs_animation() || app.dirty) {
+        if (app.menu || now >= next) && (app.dirty || !app.menu && app.behavior.needs_animation()) {
             if app.menu
                 || app.grab.is_some()
                 || app.buttons != 0
@@ -1674,7 +1901,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
             }
             app.paint(q, now, &bubbles.shm, control)?;
             next += tick;
-            if next <= now {
+            if app.menu || next <= now {
                 next = now + tick;
             }
         }
@@ -1777,7 +2004,7 @@ fn visible(control: &mut Control, first: bool) -> Result<bool, Box<dyn std::erro
             status_tick,
             timer_tick,
             monitoring.then_some(check),
-            (app.behavior.needs_animation() || app.dirty).then_some(next),
+            (app.dirty || !app.menu && app.behavior.needs_animation()).then_some(next),
             app.bubble.deadline(),
             app.bubble.poke.as_ref().map(|(_, end)| *end),
             app.bubble.song.as_ref().map(|(_, end)| *end),

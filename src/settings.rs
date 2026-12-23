@@ -15,20 +15,43 @@ use std::{
     os::fd::{AsFd, FromRawFd},
 };
 use wayland_client::{protocol::*, Connection, Dispatch};
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::{
+    wp::viewporter::client::{wp_viewport, wp_viewporter},
+    xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+};
 
 const W: usize = 728;
 const H: usize = 512;
-const BG: u32 = 0xff171321;
-const SIDE: u32 = 0xff100e18;
-const TILE: u32 = 0xff292237;
-const EDGE: u32 = 0xff372c49;
-const ON: u32 = 0xff8345d3;
-const LIGHT: u32 = 0xffc89aff;
-const WHITE: u32 = 0xfffaf7ff;
-const DIM: u32 = 0xffb8aecb;
+pub(crate) const BG: u32 = 0xff171321;
+pub(crate) const SIDE: u32 = 0xff100e18;
+pub(crate) const TILE: u32 = 0xff292237;
+pub(crate) const EDGE: u32 = 0xff372c49;
+pub(crate) const ON: u32 = 0xff8345d3;
+pub(crate) const LIGHT: u32 = 0xffc89aff;
+pub(crate) const WHITE: u32 = 0xfffaf7ff;
+pub(crate) const DIM: u32 = 0xffb8aecb;
 const X: usize = 220;
 const RIGHT: usize = 704;
+const BEHAVIOR: usize = 11;
+const APPLICATION: usize = 12;
+const TABS: &[(usize, &str, [u8; 8])] = &[
+    (0, "Внешность", [129, 195, 255, 126, 90, 126, 60, 24]),
+    (BEHAVIOR, "Поведение", [0, 60, 126, 102, 126, 60, 24, 0]),
+    (1, "Характер", [0, 102, 255, 255, 126, 60, 24, 0]),
+    (2, "Мониторинг", [0, 126, 66, 90, 90, 66, 126, 90]),
+    (3, "Уведомления", [24, 60, 66, 66, 66, 255, 0, 24]),
+    (9, "Звуки", [0, 38, 102, 230, 230, 102, 38, 0]),
+    (5, "Музыка", [31, 17, 31, 17, 17, 115, 119, 102]),
+    (4, "Игровой режим", [0, 126, 129, 165, 243, 169, 102, 0]),
+    (APPLICATION, "Приложение", [126, 66, 90, 90, 90, 66, 126, 0]),
+];
+fn top_page(page: usize) -> usize {
+    match page {
+        6 | 7 => 3,
+        8 | 10 => BEHAVIOR,
+        _ => page,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -51,6 +74,8 @@ pub enum Action {
     Page(usize),
     Set(Settings),
     Reset,
+    ConfirmReset,
+    CancelReset,
     Reload,
     TestRam,
     TestMail,
@@ -66,6 +91,9 @@ pub struct Window {
     role: xdg_surface::XdgSurface,
     pub top: xdg_toplevel::XdgToplevel,
     buffer: Option<wl_buffer::WlBuffer>,
+    viewport: wp_viewport::WpViewport,
+    display_size: Point,
+    pub reset_confirm: bool,
     pub archive: bool,
     pub view: archive::View,
     pub keyboard: Option<Keyboard>,
@@ -84,6 +112,7 @@ pub struct Window {
 }
 impl Drop for Window {
     fn drop(&mut self) {
+        self.viewport.destroy();
         self.top.destroy();
         self.role.destroy();
         self.surface.destroy();
@@ -96,12 +125,15 @@ impl Drop for Window {
 impl Window {
     pub fn new(
         compositor: &wl_compositor::WlCompositor,
+        views: &wp_viewporter::WpViewporter,
+        screen: Point,
         shell: xdg_wm_base::XdgWmBase,
         q: &Q,
         panel: bool,
         timer: bool,
     ) -> Self {
         let surface = compositor.create_surface(q, ());
+        let viewport = views.get_viewport(&surface, q, ());
         let role = shell.get_xdg_surface(&surface, q, ());
         let top = role.get_toplevel(q, ());
         top.set_title(
@@ -116,8 +148,10 @@ impl Window {
         );
         let (w, h) = dimensions(panel, timer);
         top.set_app_id("thanatos-familiar".into());
-        top.set_min_size(w as i32, h as i32);
-        top.set_max_size(w as i32, h as i32);
+        let display_size = panel_extent((w as i32, h as i32), screen);
+        viewport.set_destination(display_size.0, display_size.1);
+        top.set_min_size(display_size.0, display_size.1);
+        top.set_max_size(display_size.0, display_size.1);
         surface.commit();
         Self {
             surface,
@@ -125,6 +159,9 @@ impl Window {
             role,
             top,
             buffer: None,
+            viewport,
+            display_size,
+            reset_confirm: false,
             panel,
             status: None,
             loaded: None,
@@ -142,7 +179,23 @@ impl Window {
             pointer: None,
         }
     }
-    pub fn action(&self, (x, y): Point) -> Option<Action> {
+    pub fn logical_point(&self, point: Point) -> Option<Point> {
+        let (w, h) = dimensions(self.panel, self.timer);
+        crate::logical_point(point, self.display_size, (w as i32, h as i32))
+    }
+    pub fn fit_to(&mut self, screen: Point) {
+        let (w, h) = dimensions(self.panel, self.timer);
+        let size = panel_extent((w as i32, h as i32), screen);
+        if size != self.display_size {
+            self.display_size = size;
+            self.viewport.set_destination(size.0, size.1);
+            self.top.set_min_size(size.0, size.1);
+            self.top.set_max_size(size.0, size.1);
+            self.dirty = true;
+        }
+    }
+    pub fn action(&self, point: Point) -> Option<Action> {
+        let (x, y) = self.logical_point(point)?;
         self.hits
             .iter()
             .find(|h| {
@@ -167,7 +220,9 @@ impl Window {
             font: Font::load(),
             hits: Vec::new(),
         };
-        if let Some(status) = &self.status {
+        if self.reset_confirm {
+            canvas.reset_dialog();
+        } else if let Some(status) = &self.status {
             canvas.status(status);
         } else if self.timer {
             canvas.timer(self.custom, self.remaining);
@@ -280,6 +335,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     }
 }
 
+fn panel_extent(logical: Point, screen: Point) -> Point {
+    // Leave room for compositor decorations on a small output.
+    crate::fit_extent(logical, ((screen.0 - 16).max(1), (screen.1 - 32).max(1)))
+}
+
 fn dimensions(panel: bool, timer: bool) -> (usize, usize) {
     if panel {
         (440, 296)
@@ -289,6 +349,29 @@ fn dimensions(panel: bool, timer: bool) -> (usize, usize) {
         (W, H)
     }
 }
+pub(crate) fn draw_switch(pixels: &mut [u32], stride: usize, x: usize, y: usize, value: bool) {
+    let mut tile = |x: usize, y: usize, w: usize, h: usize, color: u32| {
+        for dy in 0..h {
+            let cut = if dy == 0 || dy + 1 == h {
+                3
+            } else if dy == 1 || dy + 2 == h {
+                1
+            } else {
+                0
+            };
+            pixels[(y + dy) * stride + x + cut..(y + dy) * stride + x + w - cut].fill(color);
+        }
+    };
+    tile(x, y, 42, 23, if value { ON } else { 0xff494157 });
+    tile(
+        x + if value { 22 } else { 3 },
+        y + 3,
+        17,
+        17,
+        if value { WHITE } else { DIM },
+    );
+}
+
 struct Canvas {
     width: usize,
     p: Vec<u32>,
@@ -302,6 +385,27 @@ impl Canvas {
             .into_iter()
             .next()
             .unwrap_or_default()
+    }
+    fn reset_dialog(&mut self) {
+        self.rect(0, 0, W, H, BG);
+        self.tile(80, 146, 568, 220, TILE);
+        self.center(80, 178, 568, "Сбросить все настройки?", WHITE);
+        self.center(
+            80,
+            218,
+            568,
+            "Настройки будут восстановлены по умолчанию.",
+            DIM,
+        );
+        self.center(
+            80,
+            244,
+            568,
+            "Автозапуск и исключения уведомлений тоже сбросятся.",
+            DIM,
+        );
+        self.button(120, 302, 224, "Отмена", false, Action::CancelReset);
+        self.button(384, 302, 224, "Сбросить", true, Action::ConfirmReset);
     }
     fn panel(&mut self, c: &crate::game::Control) {
         let music = &c.music;
@@ -346,23 +450,43 @@ impl Canvas {
                 }),
             );
         }
-        // Tiny record sleeve drawn locally, independent of album art.
-        self.tile(18, 70, 86, 86, 0xff382254);
-        for y in -35i32..=35 {
-            for x in -35i32..=35 {
-                let r = x * x + y * y;
-                let color = match r {
-                    0..=6 => SIDE,
-                    7..=120 => LIGHT,
-                    121..=160 => ON,
-                    161..=1230 if (r as f32).sqrt() as i32 % 5 == 0 => 0xff362849,
-                    161..=1230 => SIDE,
-                    _ => continue,
-                };
-                self.rect((61 + x) as usize, (113 + y) as usize, 1, 1, color);
+        if let Some(cover) = c.art.current() {
+            self.tile(18, 70, 86, 86, 0xff382254);
+            for (i, &color) in cover.iter().enumerate() {
+                let index = (70 + i / crate::art::SIDE) * self.width + 18 + i % crate::art::SIDE;
+                let alpha = color >> 24;
+                if alpha == 255 {
+                    self.p[index] = color;
+                } else if alpha != 0 {
+                    let bg = self.p[index];
+                    let mix = |shift: u32| {
+                        (((color >> shift & 255u32) * alpha
+                            + (bg >> shift & 255u32) * (255 - alpha))
+                            / 255u32)
+                            << shift
+                    };
+                    self.p[index] = 0xff000000 | mix(16) | mix(8) | mix(0);
+                }
             }
+        } else {
+            // Tiny record sleeve drawn locally, independent of album art.
+            self.tile(18, 70, 86, 86, 0xff382254);
+            for y in -35i32..=35 {
+                for x in -35i32..=35 {
+                    let r = x * x + y * y;
+                    let color = match r {
+                        0..=6 => SIDE,
+                        7..=120 => LIGHT,
+                        121..=160 => ON,
+                        161..=1230 if (r as f32).sqrt() as i32 % 5 == 0 => 0xff362849,
+                        161..=1230 => SIDE,
+                        _ => continue,
+                    };
+                    self.rect((61 + x) as usize, (113 + y) as usize, 1, 1, color);
+                }
+            }
+            self.icon(20, 72, &[31, 17, 31, 17, 17, 115, 119, 102], LIGHT);
         }
-        self.icon(20, 72, &[31, 17, 31, 17, 17, 115, 119, 102], LIGHT);
         let title = if p.title.is_empty() {
             "Без названия"
         } else {
@@ -464,7 +588,8 @@ impl Canvas {
     }
     fn button(&mut self, x: usize, y: usize, w: usize, label: &str, active: bool, action: Action) {
         self.tile(x, y, w, 34, if active { ON } else { TILE });
-        self.center(x, y + 6, w, label, if active { WHITE } else { 0xffe4daef });
+        let label = self.short(label, w.saturating_sub(6), true);
+        self.center(x, y + 6, w, &label, if active { WHITE } else { 0xffe4daef });
         self.hit([x, y, w, 34], action);
     }
     fn choices(
@@ -487,22 +612,19 @@ impl Canvas {
                 next == s,
                 Action::Set(next),
             );
+            if next == s {
+                self.rect(x + i * step + 6, y + 29, step - 16, 2, WHITE);
+            }
         }
     }
     fn toggle(&mut self, x: usize, y: usize, w: usize, label: &str, value: bool, next: Settings) {
-        self.text(x, y + 7, label, WHITE, false);
+        let label = self.short(label, w.saturating_sub(50), false);
+        self.text(x, y + 7, &label, WHITE, false);
         self.switch(x + w - 42, y + 6, value);
         self.hit([x, y, w, 36], Action::Set(next));
     }
     fn switch(&mut self, x: usize, y: usize, value: bool) {
-        self.tile(x, y, 42, 23, if value { ON } else { 0xff494157 });
-        self.tile(
-            x + if value { 22 } else { 3 },
-            y + 3,
-            17,
-            17,
-            if value { WHITE } else { DIM },
-        );
+        draw_switch(&mut self.p, self.width, x, y, value);
     }
     fn counter(
         &mut self,
@@ -560,52 +682,17 @@ impl Canvas {
         self.center(557, 20, 102, concat!("v", env!("CARGO_PKG_VERSION")), LIGHT);
         self.icon(685, 23, &[129, 66, 36, 24, 24, 36, 66, 129], DIM);
         self.hit([672, 9, 44, 44], Action::Close);
-        let tabs = [
-            ("Внешность", [129, 195, 255, 126, 90, 126, 60, 24]),
-            ("Характер", [0, 102, 255, 255, 126, 60, 24, 0]),
-            ("Мониторинг", [0, 126, 66, 90, 90, 66, 126, 90]),
-            ("Уведомления", [24, 60, 66, 66, 66, 255, 0, 24]),
-            ("Игровой режим", [0, 126, 129, 165, 243, 169, 102, 0]),
-            ("Музыка", [31, 17, 31, 17, 17, 115, 119, 102]),
-        ];
-        for (i, (name, icon)) in tabs.iter().enumerate() {
+        for (i, &(id, name, icon)) in TABS.iter().enumerate() {
             let y = 70 + i * 39;
-            let active = i
-                == match page {
-                    6 | 7 | 9 => 3,
-                    8 | 10 => 0,
-                    _ => page,
-                };
+            let active = id == top_page(page);
             if active {
                 self.tile(10, y, 176, 37, 0xff382254);
                 self.rect(10, y + 9, 3, 21, LIGHT);
             }
-            self.icon(22, y + 11, icon, if active { LIGHT } else { DIM });
+            self.icon(22, y + 11, &icon, if active { LIGHT } else { DIM });
             self.text(46, y + 9, name, if active { WHITE } else { DIM }, true);
-            self.hit([10, y, 176, 37], Action::Page(i));
+            self.hit([10, y, 176, 37], Action::Page(id));
         }
-        self.rect(22, 308, 152, 1, EDGE);
-        let pose = Pose {
-            state: State::Idle,
-            frame: 0,
-            gesture: None,
-            irritation: 0,
-            glance: 0,
-            flutter: s.kick,
-            blink: false,
-            settle: 0,
-            drape: 0,
-            lift: 0,
-        };
-        for (i, p) in sprite::draw(pose, s.sparks, 0.).into_iter().enumerate() {
-            if p != 0 {
-                self.rect(50 + 3 * (i % 32), 313 + 3 * (i / 32), 3, 3, p);
-            }
-        }
-        let enabled = autostart();
-        self.text(19, 422, "Автозапуск", WHITE, false);
-        self.switch(134, 422, enabled);
-        self.hit([10, 415, 176, 36], Action::Autostart(!enabled));
         self.button(14, 467, 168, "По умолчанию", false, Action::Reset);
         let status = if error {
             "Ошибка сохранения"
@@ -633,6 +720,8 @@ impl Canvas {
             9 => "ЗВУКИ",
             8 => "ПРОГУЛКИ",
             10 => "СОН И БОДРСТВОВАНИЕ",
+            BEHAVIOR => "ПОВЕДЕНИЕ",
+            APPLICATION => "ПРИЛОЖЕНИЕ",
             _ => "ИГРОВОЙ РЕЖИМ",
         };
         self.text(X, 82, label, LIGHT, true);
@@ -684,7 +773,6 @@ impl Canvas {
                     }
                 });
                 self.text(X, 354, "В режиме тишины сигналы отключены.", DIM, false);
-                self.button(X, 395, 156, "Назад", false, Action::Page(3));
             }
             10 => {
                 self.toggle(
@@ -727,7 +815,7 @@ impl Canvas {
                     DIM,
                     false,
                 );
-                self.button(X, 398, 156, "Назад", false, Action::Page(0));
+                self.button(X, 398, 156, "Назад", false, Action::Page(BEHAVIOR));
             }
             8 => {
                 self.toggle(
@@ -775,23 +863,28 @@ impl Canvas {
                     s,
                     |s, i| s.flight = i as u8,
                 );
-                self.button(X, 398, 156, "Назад", false, Action::Page(0));
+                self.button(X, 398, 156, "Назад", false, Action::Page(BEHAVIOR));
             }
 
             0 => {
-                self.button(456, 74, 86, "Сон >", false, Action::Page(10));
-                self.button(550, 74, 154, "Прогулки  >", false, Action::Page(8));
-                self.text(X, 129, "Размер, px", WHITE, false);
-                self.choices(350, 122, &["64", "96", "128", "192", "256"], s, |s, i| {
+                self.text(X, 122, "Размер, px", WHITE, false);
+                self.choices(350, 115, &["64", "96", "128", "192", "256"], s, |s, i| {
                     s.size = SIZES[i]
                 });
-                self.text(X, 177, "Частота, FPS", WHITE, false);
-                self.choices(350, 170, &["6", "12", "24"], s, |s, i| s.fps = RATES[i]);
-                self.text(X, 222, "Засыпать через", WHITE, false);
+                self.text(X, 164, "Компактный размер, px", WHITE, false);
+                self.choices(
+                    432,
+                    157,
+                    &["24", "32", "48", "64", "96", "128"],
+                    s,
+                    |s, i| s.icon_size = ICON_SIZES[i],
+                );
+                self.text(X, 206, "Частота, FPS", WHITE, false);
+                self.choices(350, 199, &["6", "12", "24"], s, |s, i| s.fps = RATES[i]);
                 self.toggle(
-                    410,
-                    215,
-                    294,
+                    X,
+                    240,
+                    484,
                     "Размер колёсиком мыши",
                     s.wheel,
                     Settings {
@@ -799,21 +892,11 @@ impl Canvas {
                         ..s
                     },
                 );
-                self.choices(
-                    X,
-                    253,
-                    &["30 с", "1 мин", "2 мин", "5 мин", "10 мин", "Никогда"],
-                    s,
-                    |s, i| s.sleep = SLEEPS[i],
-                );
-                self.text(X, 301, "Иконка, px", WHITE, false);
-                self.choices(350, 294, &["24", "32", "48"], s, |s, i| {
-                    s.icon_size = [24, 32, 48][i]
-                });
+                self.rect(X, 284, 484, 1, EDGE);
                 self.toggle(
                     X,
-                    329,
-                    228,
+                    294,
+                    304,
                     "Моргание",
                     s.blink,
                     Settings {
@@ -822,9 +905,9 @@ impl Canvas {
                     },
                 );
                 self.toggle(
-                    476,
-                    329,
-                    228,
+                    X,
+                    332,
+                    304,
                     "Взгляд в сторону",
                     s.glance,
                     Settings {
@@ -834,16 +917,16 @@ impl Canvas {
                 );
                 self.toggle(
                     X,
-                    368,
-                    228,
+                    370,
+                    304,
                     "Колыхание плаща",
                     s.kick,
                     Settings { kick: !s.kick, ..s },
                 );
                 self.toggle(
-                    476,
-                    368,
-                    228,
+                    X,
+                    408,
+                    304,
                     "Искры",
                     s.sparks,
                     Settings {
@@ -851,10 +934,38 @@ impl Canvas {
                         ..s
                     },
                 );
+                self.tile(548, 294, 156, 148, TILE);
+                let pose = Pose {
+                    state: State::Idle,
+                    frame: 0,
+                    gesture: None,
+                    irritation: 0,
+                    glance: 0,
+                    flutter: s.kick,
+                    blink: false,
+                    settle: 0,
+                    drape: 0,
+                    lift: 0,
+                };
+                for (i, p) in sprite::draw(pose, s.sparks, 0.).into_iter().enumerate() {
+                    if p != 0 {
+                        self.rect(578 + 3 * (i % 32), 312 + 3 * (i / 32), 3, 3, p);
+                    }
+                }
+            }
+            BEHAVIOR => {
+                self.text(X, 122, "Засыпать через", WHITE, false);
+                self.choices(
+                    X,
+                    153,
+                    &["30 с", "1 мин", "2 мин", "5 мин", "10 мин", "Никогда"],
+                    s,
+                    |s, i| s.sleep = SLEEPS[i],
+                );
                 self.toggle(
                     X,
-                    407,
-                    228,
+                    205,
+                    484,
                     "Поглаживания",
                     s.petting,
                     Settings {
@@ -863,15 +974,55 @@ impl Canvas {
                     },
                 );
                 self.toggle(
-                    476,
-                    407,
-                    228,
+                    X,
+                    247,
+                    484,
                     "Жесты и реплики",
                     s.gestures,
                     Settings {
                         gestures: !s.gestures,
                         ..s
                     },
+                );
+                self.rect(X, 300, 484, 1, EDGE);
+                self.button(
+                    X,
+                    319,
+                    484,
+                    "Сон и бодрствование  >",
+                    false,
+                    Action::Page(10),
+                );
+                self.button(
+                    X,
+                    364,
+                    484,
+                    "Самостоятельные прогулки  >",
+                    false,
+                    Action::Page(8),
+                );
+            }
+            APPLICATION => {
+                let enabled = autostart();
+                self.text(X, 126, "Автозапуск", WHITE, false);
+                self.switch(662, 125, enabled);
+                self.hit([X, 119, 484, 36], Action::Autostart(!enabled));
+                self.text(
+                    X,
+                    164,
+                    "Запускать при входе в сеанс рабочего стола.",
+                    DIM,
+                    false,
+                );
+                self.rect(X, 212, 484, 1, EDGE);
+                self.text(X, 239, "Версия приложения", WHITE, false);
+                self.tile(559, 231, 145, 34, TILE);
+                self.center(
+                    559,
+                    237,
+                    145,
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                    LIGHT,
                 );
             }
             1 => {
@@ -885,6 +1036,9 @@ impl Canvas {
                         s.tone == i,
                         Action::Set(Settings { tone: i, ..s }),
                     );
+                    if s.tone == i {
+                        self.rect(X + i % 2 * 244 + 6, 188 + i / 2 * 44, 228, 2, WHITE);
+                    }
                 }
                 self.button(455, 74, 249, "Перезагрузить реплики", false, Action::Reload);
                 self.tile(X, 266, 484, 96, TILE);
@@ -1204,6 +1358,277 @@ impl Canvas {
             self.button(16, 202, 408, "Запустить", true, Action::Start(custom));
         } else {
             self.center(0, 208, 440, "Укажите время", DIM);
+        }
+    }
+}
+
+#[cfg(test)]
+mod redesign_tests {
+    use super::*;
+    use std::{collections::HashSet, path::Path};
+
+    fn canvas() -> Canvas {
+        Canvas {
+            width: W,
+            p: vec![BG; W * H],
+            font: Font::load(),
+            hits: Vec::new(),
+        }
+    }
+
+    fn write_ppm(path: &Path, width: usize, height: usize, pixels: &[u32]) {
+        let mut file = io::BufWriter::new(File::create(path).unwrap());
+        write!(file, "P6\n{width} {height}\n255\n").unwrap();
+        for p in pixels {
+            file.write_all(&[(*p >> 16) as u8, (*p >> 8) as u8, *p as u8])
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn reset_dialog_only_allows_confirm_or_cancel() {
+        let mut view = canvas();
+        view.reset_dialog();
+        assert_eq!(view.hits.len(), 2);
+        assert!(view
+            .hits
+            .iter()
+            .any(|h| matches!(h.action, Action::ConfirmReset)));
+        assert!(view
+            .hits
+            .iter()
+            .any(|h| matches!(h.action, Action::CancelReset)));
+        let display = panel_extent((728, 512), (640, 480));
+        assert!(display.0 <= 624 && display.1 <= 448);
+        assert_eq!(panel_extent((728, 512), (1920, 1080)), (728, 512));
+        let logical = (728, 512);
+        let point = (display.0 * 500 / logical.0, display.1 * 318 / logical.1);
+        let (x, y) = crate::logical_point(point, display, logical).unwrap();
+        assert!((384..608).contains(&x) && (302..336).contains(&y));
+    }
+
+    #[test]
+    fn nine_tabs_and_existing_actions() {
+        phrases::reload();
+        let music = crate::music::Music::default();
+        let s = Settings::default();
+        let mut ids = HashSet::new();
+        for &(page, name, _) in TABS {
+            assert!(ids.insert(page));
+            let mut view = canvas();
+            view.layout(page, s, false, false, &music);
+            assert!(
+                name.chars()
+                    .map(|c| view.font.glyph(c, true)[0] as usize)
+                    .sum::<usize>()
+                    <= 140
+            );
+            for (i, &(id, _, _)) in TABS.iter().enumerate() {
+                let y = 70 + i * 39;
+                assert!(view.hits.iter().any(|h| h.rect == [10, y, 176, 37]
+                    && matches!(h.action, Action::Page(target) if target == id)));
+            }
+            for h in &view.hits {
+                let [x, y, w, h] = h.rect;
+                assert!(x + w <= W && y + h <= H);
+            }
+            for (i, first) in view.hits.iter().enumerate() {
+                let [x, y, w, h] = first.rect;
+                for second in &view.hits[i + 1..] {
+                    let [a, b, c, d] = second.rect;
+                    assert!(
+                        x + w <= a || a + c <= x || y + h <= b || b + d <= y,
+                        "overlapping controls on page {page}: {:?} and {:?}",
+                        first.rect,
+                        second.rect
+                    );
+                }
+            }
+            let changes: Vec<_> = view
+                .hits
+                .iter()
+                .filter_map(|h| {
+                    if let Action::Set(next) = h.action {
+                        Some(next)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let reachable = |next| changes.contains(&next);
+            match page {
+                0 => {
+                    for size in SIZES {
+                        assert!(reachable(Settings { size, ..s }));
+                    }
+                    for icon_size in ICON_SIZES {
+                        assert!(reachable(Settings { icon_size, ..s }));
+                    }
+                    for fps in RATES {
+                        assert!(reachable(Settings { fps, ..s }));
+                    }
+                    for next in [
+                        Settings {
+                            wheel: !s.wheel,
+                            ..s
+                        },
+                        Settings {
+                            blink: !s.blink,
+                            ..s
+                        },
+                        Settings {
+                            glance: !s.glance,
+                            ..s
+                        },
+                        Settings { kick: !s.kick, ..s },
+                        Settings {
+                            sparks: !s.sparks,
+                            ..s
+                        },
+                    ] {
+                        assert!(reachable(next));
+                    }
+                }
+                BEHAVIOR => {
+                    for sleep in SLEEPS {
+                        assert!(reachable(Settings { sleep, ..s }));
+                    }
+                    assert!(reachable(Settings {
+                        petting: !s.petting,
+                        ..s
+                    }));
+                    assert!(reachable(Settings {
+                        gestures: !s.gestures,
+                        ..s
+                    }));
+                    for subpage in [8, 10] {
+                        assert!(view
+                            .hits
+                            .iter()
+                            .any(|h| matches!(h.action, Action::Page(id) if id == subpage)));
+                        let mut sub = canvas();
+                        sub.layout(subpage, s, false, false, &music);
+                        assert_eq!(top_page(subpage), BEHAVIOR);
+                        assert!(sub
+                            .hits
+                            .iter()
+                            .any(|h| matches!(h.action, Action::Page(BEHAVIOR))));
+                    }
+                }
+                APPLICATION => assert!(view
+                    .hits
+                    .iter()
+                    .any(|h| matches!(h.action, Action::Autostart(_)))),
+                9 => {
+                    assert_eq!(
+                        view.hits
+                            .iter()
+                            .filter(|h| matches!(h.action, Action::Preview(_)))
+                            .count(),
+                        3
+                    );
+                    assert!(reachable(Settings {
+                        mail_sound: !s.mail_sound,
+                        ..s
+                    }));
+                    assert!(reachable(Settings {
+                        memory_sound: !s.memory_sound,
+                        ..s
+                    }));
+                    assert!(reachable(Settings {
+                        timer_sound: !s.timer_sound,
+                        ..s
+                    }));
+                }
+                3 => {
+                    assert!(view
+                        .hits
+                        .iter()
+                        .any(|h| matches!(h.action, Action::Page(6))));
+                    assert!(view
+                        .hits
+                        .iter()
+                        .any(|h| matches!(h.action, Action::Page(9))));
+                }
+                _ => assert!(!changes.is_empty()),
+            }
+        }
+        assert_eq!(ids.len(), 9);
+        assert_eq!(top_page(6), 3);
+        assert_eq!(top_page(7), 3);
+        assert_eq!(top_page(9), 9);
+    }
+
+    #[test]
+    fn render_redesign_previews() {
+        // Optional pixel-exact export. Normal test runs don't create files.
+        let output = std::env::var_os("OLEG_DESIGN_PREVIEWS").map(std::path::PathBuf::from);
+        phrases::reload();
+        let music = crate::music::Music::default();
+        let names = [
+            "appearance",
+            "behavior",
+            "character",
+            "monitoring",
+            "notifications",
+            "sounds",
+            "music",
+            "game",
+            "application",
+        ];
+        for (i, &(page, _, _)) in TABS.iter().enumerate() {
+            for tone in 0..4 {
+                let mut view = canvas();
+                view.layout(
+                    page,
+                    Settings {
+                        tone,
+                        ..Settings::default()
+                    },
+                    false,
+                    false,
+                    &music,
+                );
+                if tone == 2 {
+                    if let Some(dir) = &output {
+                        write_ppm(
+                            &dir.join(format!("settings-{:02}-{}.ppm", i + 1, names[i])),
+                            W,
+                            H,
+                            &view.p,
+                        );
+                    }
+                }
+            }
+        }
+        for compact in [false, true] {
+            let (w, h) = crate::bubble::menu_extent(compact);
+            for tone in 0..4 {
+                for chatter in [false, true] {
+                    let mut pixels = vec![0; (w * h * 4) as usize];
+                    let mut hover = crate::bubble::MenuHover::default();
+                    hover.update(Some(crate::bubble::MenuAction::Exit), tone, chatter);
+                    crate::bubble::menu(&mut pixels, false, compact, &hover);
+                    if tone == 2 && chatter {
+                        if let Some(dir) = &output {
+                            let argb: Vec<_> = pixels
+                                .chunks_exact(4)
+                                .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
+                                .collect();
+                            write_ppm(
+                                &dir.join(if compact {
+                                    "compact-menu.ppm"
+                                } else {
+                                    "main-menu.ppm"
+                                }),
+                                w as usize,
+                                h as usize,
+                                &argb,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

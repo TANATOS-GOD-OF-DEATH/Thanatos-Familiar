@@ -17,7 +17,17 @@ icon=$data/icons/hicolor/32x32/apps/$id.png
 license=$data/$id/DejaVu-LICENSE
 manifest=$data/$id/installation.sha256
 startup=$config/autostart/$id.desktop
+# Keep the four legacy positions so a v0.1.2 ownership manifest can be migrated.
 files=("$binary" "$desktop" "$icon" "$license")
+icon_sizes=(32 16 24 48 64 128 256)
+icon_indices=(2)
+for size in "${icon_sizes[@]:1}"; do
+    icon_indices+=("${#files[@]}")
+    files+=("$data/icons/hicolor/${size}x${size}/apps/$id.png")
+done
+manifest_valid() {
+    (( ${#hashes[@]} == 4 || ${#hashes[@]} == ${#files[@]} ))
+}
 owner=X-Thanatos-Familiar=true
 digest() { local sum; sum=$(sha256sum < "$1"); printf '%s' "${sum%% *}"; }
 hashes=()

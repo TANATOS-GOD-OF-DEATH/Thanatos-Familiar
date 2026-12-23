@@ -1,4 +1,4 @@
-// Use the compositor's layout only while the archive or disk editor has keyboard focus.
+// Normal compositor-managed keyboard focus for panels, with text input only for editors.
 use super::*;
 use std::{ffi::c_void, os::unix::fs::FileExt, ptr};
 use wayland_client::{Proxy, WEnum};
@@ -29,6 +29,9 @@ impl Keyboard {
     }
     pub(super) fn focused(&self) -> bool {
         self.focus
+    }
+    fn lose_focus(&mut self) -> bool {
+        std::mem::replace(&mut self.focus, false)
     }
     fn keymap(&mut self, file: File, size: u32) {
         if size > 4194304 || size == 0 {
@@ -78,6 +81,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         _: &Q,
     ) {
         use wl_keyboard::Event::*;
+        if let Some(k) = a.menu_keyboard.as_mut().filter(|k| k.object == *obj) {
+            let close = match e {
+                Enter { surface, .. } => {
+                    k.focus = a.menu && a.screens.get(a.current).is_some_and(|s| s.base == surface);
+                    false
+                }
+                Leave { .. } => k.lose_focus(),
+                Key {
+                    state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                    key: 1,
+                    ..
+                } => k.focus,
+                _ => false,
+            };
+            if close {
+                a.close_menu();
+            }
+            return;
+        }
         let Some(w) = &mut a.window else { return };
         let Some(k) = w.keyboard.as_mut().filter(|k| k.object == *obj) else {
             return;
@@ -87,7 +109,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
                 fd,
                 size,
-            } => k.keymap(fd.into(), size),
+            } if w.archive || w.status.is_some() => k.keymap(fd.into(), size),
             Enter { surface, .. } => {
                 k.focus = surface == w.surface;
                 if k.focus && w.archive {
@@ -95,10 +117,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 }
             }
             Leave { .. } => {
-                if k.focus && w.archive {
-                    a.action = Some(Action::Close);
+                // This is a focus dismissal, not evidence of a particular mouse button.
+                if k.lose_focus() {
+                    a.close_window_requested = true;
                 }
-                k.focus = false;
             }
             Modifiers {
                 mods_depressed,
@@ -122,8 +144,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 key,
                 ..
             } if k.focus => {
-                if key == 1 && w.archive {
-                    a.action = Some(Action::Close);
+                if key == 1 {
+                    // If the menu opened without receiving focus, Escape delivered to
+                    // our own focused window still dismisses the active menu first.
+                    if a.menu {
+                        a.close_menu();
+                        return;
+                    }
+                    // Preserve Escape's existing cancel behavior in the disk-name editor.
+                    if w.status.as_mut().is_some_and(|s| s.input(key, None)) {
+                        w.dirty = true;
+                    } else {
+                        a.close_window_requested = true;
+                    }
                     return;
                 }
                 if k.state.is_null() {
@@ -132,8 +165,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 let ch = char::from_u32(unsafe { xkb_state_key_get_utf32(k.state, key + 8) });
                 w.dirty |= if let Some(s) = w.status.as_mut() {
                     s.input(key, ch)
-                } else {
+                } else if w.archive {
                     w.view.input(key, ch)
+                } else {
+                    false
                 };
             }
             _ => {}

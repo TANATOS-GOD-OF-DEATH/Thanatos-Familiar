@@ -3,7 +3,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 source ./package.sh
 [[ $# == 0 ]] || die 'Использование: ./install.sh'
-[[ ! -L $manifest && ( ! -e $manifest || ${#hashes[@]} == 4 ) ]] || die "Проверьте $manifest"
+[[ ! -L $manifest ]] && { [[ ! -e $manifest ]] || manifest_valid; } || die "Проверьте $manifest"
 for i in "${!files[@]}"; do
     f=${files[$i]}
     if [[ -e $f || -L $f ]]; then
@@ -52,16 +52,23 @@ Categories=Utility;
 $owner
 DESKTOP
 chmod 644 "${tmp[1]}"
-install -m 644 "assets/$id.png" "${tmp[2]}"
+for j in "${!icon_sizes[@]}"; do
+    size=${icon_sizes[$j]}
+    i=${icon_indices[$j]}
+    install -m 644 "assets/hicolor/${size}x${size}/apps/$id.png" "${tmp[$i]}"
+done
 install -m 644 assets/DejaVu-LICENSE "${tmp[3]}"
-for i in "${!files[@]}"; do printf '%s\n' "$(digest "${tmp[$i]}")"; done > "${tmp[4]}"
+manifest_index=${#files[@]}
+for i in "${!files[@]}"; do printf '%s\n' "$(digest "${tmp[$i]}")"; done > "${tmp[$manifest_index]}"
+startup_index=-1
 if own_startup; then
     stage "$startup"
+    startup_index=$(("${#tmp[@]}"-1))
     while IFS= read -r line || [[ -n $line ]]; do
         if [[ $line == Exec=* ]]; then line=$exec_line; fi
         printf '%s\n' "$line"
-    done < "$startup" > "${tmp[5]}"
-    grep -Fxq "$exec_line" "${tmp[5]}" || die 'В автозапуске нет Exec.'
+    done < "$startup" > "${tmp[$startup_index]}"
+    grep -Fxq "$exec_line" "${tmp[$startup_index]}" || die 'В автозапуске нет Exec.'
 fi
 # Seed missing phrase files. Existing user resources remain byte-for-byte intact.
 [[ ! -L $oleg && ! -L $data/$id/characters && ! -L $word_manifest ]] || die 'Проверьте путь к репликам.'
@@ -84,6 +91,6 @@ done
 for i in "${!replacements[@]}"; do mv -fT -- "${replacements[$i]}" "$oleg/${words[$i]}"; done
 mv -fT -- "${tmp[$word_index]}" "$word_manifest"
 for i in "${!files[@]}"; do mv -fT -- "${tmp[$i]}" "${files[$i]}"; done
-mv -fT -- "${tmp[4]}" "$manifest"
-if (( word_index == 6 )); then mv -fT -- "${tmp[5]}" "$startup"; fi
+mv -fT -- "${tmp[$manifest_index]}" "$manifest"
+if (( startup_index >= 0 )); then mv -fT -- "${tmp[$startup_index]}" "$startup"; fi
 printf 'Установлено: %s\n' "$binary"

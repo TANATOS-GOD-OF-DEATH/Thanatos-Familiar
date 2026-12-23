@@ -643,11 +643,39 @@ mod tests {
         assert!(!h.entries[0].read && !h.entries[1].read);
         h.clear_archive();
         assert_eq!(h.entries.len(), 5);
-        h.stage_all();
+        h.read(None);
+        assert_eq!(h.unread, 0);
         h.add(&sample(10), s);
         h.finish_view();
         assert_eq!(h.unread, 1);
         assert!(!h.entries[0].read);
+    }
+    #[test]
+    fn manual_read_updates_unread_before_closing_and_keeps_unseen() {
+        let mut h = History::default();
+        let s = Settings::default();
+        h.set_locked(false, s);
+        for id in 1..=4 {
+            h.add(&sample(id), s);
+        }
+        let selected = h.entries[0].key;
+        let viewed = h.entries[1].key;
+        h.stage(&[selected, viewed]);
+        h.dirty = false;
+        h.read(Some(selected));
+        assert!(h.dirty && h.entries[0].read);
+        assert_eq!(h.unread, 3);
+        assert!(!h.entries[1].read);
+        h.finish_view();
+        assert_eq!(h.unread, 2);
+        h.clear_archive();
+        assert_eq!(h.entries.len(), 2);
+        assert!(h.entries.iter().all(|e| !e.read));
+        h.read(None);
+        assert_eq!(h.unread, 0);
+        h.add(&sample(5), s);
+        h.finish_view();
+        assert_eq!(h.unread, 1);
     }
     #[test]
     fn memory_preempts_delivery() {

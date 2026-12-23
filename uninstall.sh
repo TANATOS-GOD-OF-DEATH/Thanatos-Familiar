@@ -17,7 +17,7 @@ for i in "${!files[@]}"; do
     fi
 done
 if own_startup; then rm -- "$startup"; fi
-if (( ${#hashes[@]} == 4 )); then rm -- "$manifest"; fi
+if manifest_valid; then rm -- "$manifest"; fi
 if [[ ! -L $oleg && ! -L $data/$id/characters ]]; then
     for i in "${!words[@]}"; do
         if original_words "$i" || [[ ${1:-} == --purge ]]; then rm -f -- "$oleg/${words[$i]}"; fi

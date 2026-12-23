@@ -9,6 +9,7 @@ use Op::*;
 #[derive(Clone, Copy)]
 pub enum Op {
     OpenEntry(u64),
+    Read(u64),
     ReadAll,
     Remove(u64),
     AskClear,
@@ -89,7 +90,11 @@ impl View {
                 h.delete(key);
                 self.back();
             }
-            ReadAll => h.stage_all(),
+            Read(key) => {
+                h.read(Some(key));
+                self.back();
+            }
+            ReadAll => h.read(None),
             AskClear => self.confirm = true,
             Clear => {
                 h.clear_archive();
@@ -440,6 +445,9 @@ impl Canvas {
             self.rect(689, 148 + 242 * v.offset / v.max, 3, 28, LIGHT);
         }
         self.button(20, 463, 146, "К списку", false, Log(Back));
+        if !e.read {
+            self.button(176, 463, 132, "Прочитать", true, Log(Read(e.key)));
+        }
         self.pager(316, 463, v, 11);
         self.button(554, 463, 154, "Удалить", false, Log(Remove(e.key)));
     }

@@ -50,15 +50,62 @@ impl Windows {
         }
     }
     fn fullscreen(&self, output: &str, all: bool) -> bool {
-        self.active.difference(&self.bypass).any(|h| {
-            all || self.locations.get(h).is_some_and(|outputs| {
-                outputs
-                    .iter()
-                    .any(|o| self.names.get(o).is_some_and(|n| n == output))
-            })
-        })
+        fullscreen_on(
+            &self.active,
+            &self.bypass,
+            &self.locations,
+            &self.names,
+            output,
+            all,
+        )
     }
 }
+fn fullscreen_on<H: Eq + std::hash::Hash, O: Eq + std::hash::Hash>(
+    active: &HashSet<H>,
+    bypass: &HashSet<H>,
+    locations: &HashMap<H, HashSet<O>>,
+    names: &HashMap<O, String>,
+    output: &str,
+    all: bool,
+) -> bool {
+    active.difference(bypass).any(|h| {
+        all || (!output.is_empty()
+            && locations.get(h).is_some_and(|outputs| {
+                outputs
+                    .iter()
+                    .any(|o| names.get(o).is_some_and(|n| n == output))
+            }))
+    })
+}
+
+#[test]
+fn fullscreen_scope_follows_focus_monitor_and_close() {
+    let mut active = HashSet::from([1]);
+    let mut bypass = HashSet::new();
+    let mut locations = HashMap::from([(1, HashSet::from([10])), (2, HashSet::from([20]))]);
+    let names = HashMap::from([(10, "HDMI-A-1".into()), (20, "DP-1".into())]);
+    let matches = |active: &_, bypass: &_, locations: &_, output, all| {
+        fullscreen_on(active, bypass, locations, &names, output, all)
+    };
+    assert!(matches(&active, &bypass, &locations, "HDMI-A-1", false));
+    assert!(!matches(&active, &bypass, &locations, "DP-1", false));
+    assert!(matches(&active, &bypass, &locations, "DP-1", true));
+    assert!(!matches(&active, &bypass, &locations, "", false));
+    active.remove(&1);
+    active.insert(2);
+    assert!(!matches(&active, &bypass, &locations, "HDMI-A-1", false));
+    assert!(matches(&active, &bypass, &locations, "DP-1", false));
+    bypass.insert(2);
+    assert!(!matches(&active, &bypass, &locations, "DP-1", false));
+    bypass.remove(&2);
+    locations.get_mut(&2).unwrap().remove(&20);
+    assert!(!matches(&active, &bypass, &locations, "DP-1", false));
+    locations.get_mut(&2).unwrap().insert(10);
+    assert!(matches(&active, &bypass, &locations, "HDMI-A-1", false));
+    active.remove(&2);
+    assert!(!matches(&active, &bypass, &locations, "HDMI-A-1", true));
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Windows {
     fn event(
         w: &mut Self,
@@ -232,6 +279,7 @@ pub struct Control {
     watch: Option<Watch>,
     pub rhythm: crate::rhythm::Rhythm,
     pub music: crate::music::Music,
+    pub art: crate::art::Artwork,
     pub timer: Option<std::time::Instant>,
     signals: Option<std::os::fd::OwnedFd>,
     pub stopping: bool,
@@ -310,6 +358,7 @@ impl Control {
             watch: None,
             rhythm: Default::default(),
             music: Default::default(),
+            art: Default::default(),
             timer: None,
             signals: crate::diagnostics::signals()
                 .map_err(|_| crate::diagnostics::log("signal diagnostics unavailable"))
@@ -489,6 +538,11 @@ impl Control {
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: self.art.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         let timeout = self.inbox.playing.as_ref().map_or(timeout, |p| {
             let end = crate::timeout(Some(p.end));
@@ -521,6 +575,9 @@ impl Control {
             }
         }
         display.revents = fds[0].revents;
+        if fds[10].revents != 0 {
+            self.art.reap();
+        }
         if fds[5].revents != 0 {
             self.rhythm.dispatch();
         }

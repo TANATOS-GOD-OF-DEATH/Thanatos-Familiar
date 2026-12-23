@@ -557,7 +557,7 @@ pub fn icon(pixels: &mut [u8], side: i32, unread: bool, runs: &mut Vec<(i32, i32
 
 #[test]
 fn icon_input_matches_alpha() {
-    for n in [24, 32, 48] {
+    for n in crate::config::ICON_SIZES {
         let mut px = vec![0; (4 * n * n) as usize];
         let mut runs = Vec::new();
         icon(&mut px, n, false, &mut runs);

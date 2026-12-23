@@ -25,7 +25,12 @@ pub(crate) fn read_text(path: impl AsRef<std::path::Path>, limit: u64) -> io::Re
 }
 
 pub const RADII: [i32; 4] = [100, 250, 500, 0];
+pub const ICON_SIZES: [i32; 6] = [24, 32, 48, 64, 96, 128];
 pub const SIZES: [i32; 5] = [64, 96, 128, 192, 256];
+pub fn next_size(sizes: &[i32], current: i32, up: bool) -> i32 {
+    let i = sizes.partition_point(|&v| v < current);
+    sizes[if up { (i + 1).min(sizes.len() - 1) } else { i.saturating_sub(1) }]
+}
 pub const RATES: [u64; 3] = [6, 12, 24];
 pub const SLEEPS: [u64; 6] = [30, 60, 120, 300, 600, 0];
 pub const LIMITS: [usize; 5] = [20, 50, 100, 250, 500];
@@ -109,7 +114,7 @@ impl Settings {
         ]
     }
     pub fn valid(self) -> bool {
-        matches!(self.icon_size, 24 | 32 | 48)
+        ICON_SIZES.contains(&self.icon_size)
             && !(self.auto && self.fold_game)
             && self.flight <= 2
             && [
@@ -236,6 +241,21 @@ mod tests {
         let txt = s.encode(&p);
         assert_eq!(Settings::decode(&txt), Some((s, p)));
         assert!(Settings::decode(&txt.replace("icon_size=48", "icon_size=40")).is_none());
+    }
+    #[test]
+    fn icon_sizes_roundtrip_and_scroll_independently() {
+        let p = Position::default();
+        let mut s = Settings { icon_size: 24, ..Settings::default() };
+        for size in ICON_SIZES {
+            assert_eq!(s.icon_size, size);
+            s.icon_size = size;
+            assert_eq!(Settings::decode(&s.encode(&p)), Some((s, p.clone())));
+            s.icon_size = next_size(&ICON_SIZES, size, true);
+            assert_eq!(s.size, 128);
+        }
+        assert_eq!(next_size(&ICON_SIZES, 24, false), 24);
+        assert_eq!(next_size(&ICON_SIZES, 128, true), 128);
+        assert_eq!(next_size(&ICON_SIZES, 96, false), 64);
     }
     #[test]
     fn memory_limits() {

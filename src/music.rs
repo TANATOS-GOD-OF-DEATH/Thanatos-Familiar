@@ -22,6 +22,7 @@ pub struct Player {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub(crate) art_url: Option<String>,
     pub seconds: i64,
     pub status: String,
     volume: Option<f64>,
@@ -104,6 +105,11 @@ impl Player {
                         .join(", ")
                 })
                 .unwrap_or_else(|| text("xesam:artist"));
+            let art_url = prop_cast::<String>(meta, "mpris:artUrl")
+                .filter(|url| crate::art::supported_uri(url))
+                .cloned();
+            changed |= self.art_url != art_url;
+            self.art_url = art_url;
             let title = text("xesam:title");
             let album = text("xesam:album");
             let seconds = meta
@@ -119,6 +125,8 @@ impl Player {
             self.artist = artist;
             self.album = album;
             self.seconds = seconds;
+        } else if data.contains_key("Metadata") {
+            changed |= self.art_url.take().is_some();
         }
         changed
     }
@@ -322,6 +330,9 @@ impl Music {
                         if !data.contains_key("Volume") {
                             self.dirty |= p.volume.take().is_some();
                         }
+                        if !data.contains_key("Metadata") {
+                            self.dirty |= p.art_url.take().is_some();
+                        }
                         self.dirty |= p.update(&data);
                     }
                 } else if m.msg_type() == MessageType::Signal
@@ -330,6 +341,9 @@ impl Music {
                 {
                     if let Ok((PLAYER, data, invalid)) = m.read3::<&str, PropMap, Vec<String>>() {
                         self.dirty |= p.update(&data);
+                        if invalid.iter().any(|k| k == "Metadata") {
+                            self.dirty |= p.art_url.take().is_some();
+                        }
                         if invalid.iter().any(|k| {
                             matches!(
                                 k.as_str(),
@@ -368,4 +382,30 @@ fn rejects_oversized_playback_status() {
     );
     assert!(player.update(&data));
     assert!(player.status.is_empty() && player.status.capacity() < 64);
+}
+
+#[test]
+fn artwork_metadata_changes_even_when_title_does_not() {
+    use dbus::arg::Variant;
+    let mut player = Player::default();
+    let metadata = |uri: Option<&str>| {
+        let mut meta = PropMap::new();
+        meta.insert("xesam:title".into(), Variant(Box::new("Track".to_string())));
+        if let Some(uri) = uri {
+            meta.insert("mpris:artUrl".into(), Variant(Box::new(uri.to_string())));
+        }
+        let mut data = PropMap::new();
+        data.insert("Metadata".into(), Variant(Box::new(meta)));
+        data
+    };
+    assert!(player.update(&metadata(Some("https://example.test/a.png"))));
+    assert!(!player.update(&metadata(Some("https://example.test/a.png"))));
+    assert!(player.update(&metadata(Some("https://example.test/b.jpg"))));
+    assert_eq!(
+        player.art_url.as_deref(),
+        Some("https://example.test/b.jpg")
+    );
+    assert!(player.update(&metadata(None)));
+    assert!(player.art_url.is_none());
+    assert!(!player.update(&metadata(Some("ftp://example.test/a.png"))));
 }
